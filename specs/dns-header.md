@@ -11,6 +11,7 @@ DNS header. The [README](../README.md) describes the implemented API.
 | HDR-R02 | The most significant octet of each numeric field comes first. | [RFC 1035 §2.3.2](https://www.rfc-editor.org/rfc/rfc1035#section-2.3.2) |
 | HDR-R03 | The fields occupy the positions below. | [RFC 1035 §4.1.1](https://www.rfc-editor.org/rfc/rfc1035#section-4.1.1) and the [IANA DNS Header Flags registry](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml#dns-parameters-12) |
 | HDR-R04 | Senders clear the remaining reserved bit. Servers ignore unassigned query flags and do not copy them into replies. | [RFC 1035 §4.1.1](https://www.rfc-editor.org/rfc/rfc1035#section-4.1.1), [RFC 8906 §3.1.3](https://www.rfc-editor.org/rfc/rfc8906#section-3.1.3) and [§4](https://www.rfc-editor.org/rfc/rfc8906#section-4) |
+| HDR-R05 | A reply copies the query ID, OPCODE and RD. A security-aware server also copies CD. | [RFC 1035 §4.1.1](https://www.rfc-editor.org/rfc/rfc1035#section-4.1.1) and [RFC 4035 §3.2.2](https://www.rfc-editor.org/rfc/rfc4035#section-3.2.2) |
 
 Offsets start at the first octet of the DNS message.
 
@@ -58,6 +59,11 @@ These are Lemma's API and validation decisions.
   Clear Z when constructing a new message. Ignore Z in incoming queries.
   For an incoming response with Z set, report a non-fatal diagnostic and
   continue validation. This diagnostic is Lemma policy.
+- **HDR-D12** — `Header::query(id)` starts a standard query with one question
+  and RD clear. `Header::response_to` assumes a query whose questions will
+  be echoed. It sets QR, copies ID, QDCOUNT, OPCODE, RD and CD, and clears
+  other flags and record counts. The caller fills in the result and sections.
+  Neither constructor validates the operation or constructs the body.
 
 ## Acceptance criteria
 
@@ -74,6 +80,7 @@ These criteria describe expected behaviour. They do not assert proof coverage.
 | HDR-P10–P12 | HDR-R03, HDR-D04–D06 | Check both round-trip directions across all 65,536 flag combinations. Check each bit position independently so matching encoder and decoder errors cannot cancel out. |
 | HDR-P13–P14 | HDR-R04, HDR-D07–D10 | Check both Z values on replay and require zero on new messages. Check query and response handling separately. |
 | HDR-P15–P16 | HDR-R01–R03, HDR-D10 | Encoding any representable header must produce exactly 12 octets. Decoding them must recover every original field. |
+| HDR-P17 | HDR-R05, HDR-D12 | Verify the query defaults and the exact set of fields transferred into a reply. |
 
 ## Verification evidence
 
@@ -84,14 +91,30 @@ Run `kani proofs/header.rs` to check the [parser](../src/lib.rs) with the
 
 | Harness | Scope |
 | --- | --- |
-| `rejects_short_headers` | All byte sequences of length 0–11 return `None`. The typed error and lengths required by HDR-P01 remain open. |
-| `reads_six_fields_in_network_order` | For all 12-byte headers, each raw word equals 256 times its first byte plus its second byte (HDR-P05). |
+| `rejects_short_headers` | Every input of length 0–11 returns `HeaderTooShort` with the correct expected and actual lengths (HDR-P01). |
+| `reads_six_fields_in_network_order` | For all 12-byte headers, each raw word equals 256 times its first byte plus its second byte. Re-encoding reproduces the entire header (HDR-P05–P06, HDR-P13). |
 | `ignores_bytes_after_the_header` | For every message of length 12–65,535, parsing gives the same result as parsing its first 12 bytes (HDR-P04). |
+| `serializes_exactly_twelve_bytes` | Every independently constructed header encodes to 12 bytes and decodes to its original fields (HDR-P15–P16). |
+| `outgoing_clears_only_z` | Outgoing bytes equal lossless bytes with only Z cleared for both queries and responses (HDR-P14). |
+| `creates_standard_iterative_query` | Every ID produces a one-question query with zero flags and record counts (HDR-P17). |
+| `reply_echoes_query_fields` | For any query header, the reply sets QR, copies only the specified fields and resets record counts (HDR-P14, HDR-P17). |
 
 Together these cover successful decoding and panic safety (HDR-P02–P03)
 within the stated bounds. The upper bound comes from the two-octet TCP
 length field ([RFC 1035 §4.2.2](https://www.rfc-editor.org/rfc/rfc1035#section-4.2.2)).
 Longer Rust slices remain outside this proof.
+
+### Flags
+
+Run `kani proofs/flags.rs` to check the [flags codec](../src/flags.rs)
+with the [flags harnesses](../proofs/flags.rs).
+
+| Harness | Scope |
+| --- | --- |
+| `preserves_every_wire_word` | All 65,536 input words survive decoding and encoding (HDR-P10, HDR-P13). |
+| `preserves_every_field_combination` | All independently generated field combinations survive encoding and decoding (HDR-P11). |
+| `matches_wire_positions` | Check each field against arithmetic on the two input octets independently of the encoder (HDR-P06, HDR-P12–P13). |
+| `reports_z_only_on_responses` | A diagnostic is present exactly when both QR and Z are set (HDR-D08, HDR-P13). |
 
 ### Four-bit codes
 

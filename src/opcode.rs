@@ -1,5 +1,5 @@
 /// The four-bit DNS operation code (RFC 1035 §4.1.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Opcode(u8);
 
 /// The supplied value does not fit in four bits.

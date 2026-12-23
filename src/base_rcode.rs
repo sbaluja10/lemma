@@ -1,5 +1,5 @@
 /// The low four bits of a DNS response code (RFC 1035 §4.1.1, RFC 6891 §6.1.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BaseRcode(u8);
 
 /// The supplied value does not fit in the DNS header's RCODE field.
