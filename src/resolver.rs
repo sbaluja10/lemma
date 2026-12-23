@@ -3,8 +3,8 @@ use crate::routes::Routes;
 use crate::{
     answer::own,
     cache::Cache,
-    parse_message,
-    policy::{self, matches, Action},
+    parse_message, policy,
+    response::{classify, Decision},
     roots,
     transport::{DnsTransport, Exchange},
     Answer, Message, Name, Rdata, Status,
@@ -297,93 +297,29 @@ impl<T: Exchange> Resolver<T> {
         qtype: u16,
         zone: &Name,
     ) -> Option<Step> {
-        let header = message.header();
-        let flags = header.flags;
-        if !flags.is_response
-            || flags.truncated
-            || flags.opcode.value() != 0
-            || header.questions != 1
-        {
-            return None;
-        }
-        let q = message.questions().next()?;
-        if q.qclass != 1 || q.qtype != qtype || !matches(q.name, name) {
-            return None;
-        }
         let now = Instant::now();
-        let mut records = Vec::new();
-        let mut lifetime = u32::MAX;
-        let mut alias = None;
-        for rr in message
-            .answers()
-            .filter(|rr| rr.class == 1 && matches(rr.owner, name))
-        {
-            if let Rdata::Cname(target) = rr.data {
-                let target = own(target);
-                if alias.as_ref().is_some_and(|prior| *prior != target) {
-                    return None;
-                }
-                alias = Some(target);
-            }
-            if rr.data.kind() == qtype {
-                records.push(rr.data.retained());
-            } else if rr.data.kind() != 5 {
-                continue;
-            }
-            lifetime = lifetime.min(policy::ttl(rr.ttl));
-        }
-        let mut negative = None;
-        let mut has_ns = false;
-        for rr in message.authorities().filter(|rr| rr.class == 1) {
-            has_ns |= matches!(rr.data, Rdata::Ns(_));
-            // An alias response may include negative evidence for its target.
-            // Resolve that target independently in its own zone.
-            if alias.is_some() {
-                continue;
-            }
-            if let Rdata::Soa(soa) = rr.data {
-                let owner = own(rr.owner);
-                if !policy::within(&owner, zone)
-                    || !policy::within(name, &owner)
-                    || negative.is_some()
-                {
-                    return None;
-                }
-                negative = Some(policy::negative_ttl(rr.ttl, soa.minimum));
-            }
-        }
-        let action = policy::decide(
-            flags.response_code.value(),
-            flags.authoritative,
-            !records.is_empty(),
-            alias.is_some() && qtype != 5,
-            negative.is_some(),
-            has_ns,
-            header.answers == 0,
-        );
         let expires = |seconds: u32| now + Duration::from_secs(u64::from(seconds));
-        let status = match action {
-            Action::Answer => Status::Positive,
-            Action::Alias => return Some(Step::Alias(Box::new(alias?), expires(lifetime))),
-            Action::NoData => Status::NoData,
-            Action::NameError => Status::NxDomain,
-            Action::Referral => {
-                return self
-                    .referral(message, name, zone)
-                    .map(|d| Step::Delegate(Box::new(d)))
-            }
-            Action::Retry => return None,
-        };
-        if status != Status::Positive {
-            lifetime = negative.unwrap_or(0)
+        match classify(
+            message.header(),
+            message.questions().next()?,
+            message.answers(),
+            message.authorities(),
+            name,
+            qtype,
+            zone,
+        )? {
+            Decision::Complete(status, records, lifetime) => Some(Step::Done(Box::new(Answer {
+                canonical_name: name.clone(),
+                status,
+                records: records.into_boxed_slice(),
+                expires: expires(lifetime),
+                followed_alias: false,
+            }))),
+            Decision::Alias(target, lifetime) => Some(Step::Alias(target, expires(lifetime))),
+            Decision::Referral => self
+                .referral(message, name, zone)
+                .map(|d| Step::Delegate(Box::new(d))),
         }
-        Some(Step::Done(Box::new(Answer {
-            canonical_name: name.clone(),
-            status,
-            records: records.into_boxed_slice(),
-            expires: expires(lifetime),
-            followed_alias: false,
-        })))
     }
 
     fn referral(&self, message: &Message<'_>, name: &Name, zone: &Name) -> Option<Delegation> {

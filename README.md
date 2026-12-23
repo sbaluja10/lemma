@@ -133,6 +133,7 @@ To run individual proofs, use the following commands.
 - `kani proofs/name.rs` checks token decoding and [selected name shapes](specs/dns-names.md#verification-evidence).
 - `kani proofs/message.rs` checks [message properties and bounds](specs/dns-message.md#verification-evidence).
 - `kani proofs/resolution.rs` checks TTLs, work accounting, response decisions and selected zone boundaries.
+- `kani proofs/response.rs` checks [classification of parsed sections](specs/recursive-resolution.md#classifying-parsed-sections).
 - `kani proofs/answer.rs` checks that retained records preserve their type and data within [documented bounds](specs/recursive-resolution.md#retaining-records).
 - `kani proofs/cache.rs` checks freshness, deadlines and capacity decisions.
 - `kani proofs/transport.rs` checks ID and port selection, root questions and single-byte label UDP decisions.

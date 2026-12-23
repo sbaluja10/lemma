@@ -85,6 +85,31 @@ Running a public recursive service requires additional protections.
 multiple servers, including RES-02 sibling glue and outside-zone targets.
 They do not prove the full traversal or arbitrary response safety.
 
+### Classifying parsed sections
+
+The [response classifier](../src/response.rs) consumes parsed sections and
+returns a completed answer, alias, referral candidate or retry. It supplies
+relative lifetimes. The resolver attaches a monotonic expiry and handles
+the next exchange. The [Kani harnesses](../proofs/response.rs) exercise
+the production classifier with these section shapes.
+
+- RES-03. One root A answer with arbitrary IPv4 bytes, TTL, record class,
+  echoed type and class, and header flags restricted to NOERROR. Acceptance
+  requires an authoritative, untruncated standard response and IN A match.
+  A separate one-byte label case varies the requested, echoed and owner
+  names independently to check ASCII case folding.
+- RES-03. A single authoritative CNAME for a root A question redirects
+  only on NOERROR or NXDOMAIN. Preserve the arbitrary one-byte target label
+  and apply the TTL high-bit rule.
+- RES-04. A root SOA with arbitrary TTL and MINIMUM bounds the lifetime
+  of an authoritative empty NOERROR or NXDOMAIN response.
+- RES-01. With one authority NS and no answers, only a non-authoritative
+  NOERROR with an IN NS reaches referral processing. The candidate still
+  requires a closer cut before any server can be used.
+
+These fixtures assume validated, consistent sections. They do not prove
+multi-record selection, referral traversal or behavior under packet loss.
+
 ### Retaining records
 
 An answer must remain usable after its DNS packet is dropped. Preserve the

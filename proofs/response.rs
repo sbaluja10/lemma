@@ -1,0 +1,224 @@
+//! Check the actual section classifier, starting at the parsed-record boundary.
+include!("../src/lib.rs");
+#[allow(dead_code)]
+#[path = "../src/answer.rs"]
+mod answer;
+#[allow(dead_code)]
+#[path = "../src/policy.rs"]
+mod policy;
+#[path = "../src/response.rs"]
+mod response;
+use answer::{Status, Value};
+use response::{classify, Decision};
+
+fn question(name: &Name) -> Question<'_> {
+    Question {
+        name: name.into(),
+        qtype: 1,
+        qclass: 1,
+    }
+}
+
+fn response_header() -> Header {
+    let mut header = Header::response_to(&Header::query(0));
+    header.flags.authoritative = true;
+    header
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn address_admission() {
+    let root = Name::ROOT;
+    let mut q = question(&root);
+    q.qclass = kani::any();
+    q.qtype = kani::any();
+    let mut h = response_header();
+    h.answers = 1;
+    h.flags = Flags::from_bits(kani::any());
+    // Other rcodes have distinct negative and retry rules.
+    kani::assume(h.flags.response_code.value() == 0);
+    let bytes: [u8; 4] = kani::any();
+    let rr = Record {
+        owner: (&root).into(),
+        class: kani::any(),
+        ttl: kani::any(),
+        data: Rdata::A(&bytes),
+    };
+    let result = classify(
+        h,
+        q,
+        std::iter::once(rr),
+        std::iter::empty(),
+        &root,
+        1,
+        &root,
+    );
+    let expected = h.flags.is_response
+        && h.flags.authoritative
+        && !h.flags.truncated
+        && h.flags.opcode.value() == 0
+        && q.qclass == 1
+        && q.qtype == 1
+        && rr.class == 1;
+    assert_eq!(result.is_some(), expected);
+    if let Some(decision) = result {
+        let Decision::Complete(Status::Positive, records, ttl) = decision else {
+            unreachable!()
+        };
+        assert!(
+            matches!(records.as_slice(), [Value::A(ip)] if u32::from(*ip) == u32::from_be_bytes(bytes))
+        );
+        assert_eq!(ttl, if rr.ttl >> 31 == 1 { 0 } else { rr.ttl });
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn negative_with_soa() {
+    let root = Name::ROOT;
+    let n = NameRef::from(&root);
+    let mut h = response_header();
+    h.authorities = 1;
+    let nx: bool = kani::any();
+    h.flags.response_code = BaseRcode::new(if nx { 3 } else { 0 }).unwrap();
+    let minimum: u32 = kani::any();
+    let soa = Soa {
+        mname: n,
+        rname: n,
+        serial: 0,
+        refresh: 0,
+        retry: 0,
+        expire: 0,
+        minimum,
+    };
+    let rr = Record {
+        owner: n,
+        class: 1,
+        ttl: kani::any(),
+        data: Rdata::Soa(soa),
+    };
+    let result = classify(
+        h,
+        question(&root),
+        std::iter::empty(),
+        std::iter::once(rr),
+        &root,
+        1,
+        &root,
+    );
+    let Some(Decision::Complete(status, records, ttl)) = result else {
+        unreachable!()
+    };
+    assert!(records.is_empty());
+    assert_eq!(status, if nx { Status::NxDomain } else { Status::NoData });
+    assert_eq!(
+        ttl,
+        if rr.ttl >> 31 == 1 {
+            0
+        } else {
+            rr.ttl.min(minimum)
+        }
+    );
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn cname_redirect() {
+    let label: u8 = kani::any();
+    let target = Name::from_labels([&[label][..]]).unwrap();
+    let root = Name::ROOT;
+    let mut h = response_header();
+    h.answers = 1;
+    let code = kani::any::<u8>() & 15;
+    h.flags.response_code = BaseRcode::new(code).unwrap();
+    let rr = Record {
+        owner: (&root).into(),
+        class: 1,
+        ttl: kani::any(),
+        data: Rdata::Cname((&target).into()),
+    };
+    let result = classify(
+        h,
+        question(&root),
+        std::iter::once(rr),
+        std::iter::empty(),
+        &root,
+        1,
+        &root,
+    );
+    assert_eq!(result.is_some(), code == 0 || code == 3);
+    if let Some(decision) = result {
+        let Decision::Alias(name, ttl) = decision else {
+            unreachable!()
+        };
+        assert!(matches!(name.as_wire(),[1,x,0] if *x == label));
+        assert_eq!(ttl, if rr.ttl >> 31 == 1 { 0 } else { rr.ttl });
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn owner_and_question_must_match() {
+    let [a, b, c]: [u8; 3] = kani::any();
+    let wanted = Name::from_labels([&[a][..]]).unwrap();
+    let echoed = Name::from_labels([&[b][..]]).unwrap();
+    let owner = Name::from_labels([&[c][..]]).unwrap();
+    let mut h = response_header();
+    h.answers = 1;
+    let rr = Record {
+        owner: (&owner).into(),
+        class: 1,
+        ttl: 10,
+        data: Rdata::A(&[192, 0, 2, 1]),
+    };
+    let result = classify(
+        h,
+        question(&echoed),
+        std::iter::once(rr),
+        std::iter::empty(),
+        &wanted,
+        1,
+        &Name::ROOT,
+    );
+    let fold = |x: u8| if x >= 65 && x <= 90 { x + 32 } else { x };
+    assert_eq!(result.is_some(), fold(a) == fold(b) && fold(a) == fold(c));
+    if let Some(choice) = result {
+        assert!(matches!(
+            choice,
+            Decision::Complete(Status::Positive, _, 10)
+        ));
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn referral_candidate() {
+    let root = Name::ROOT;
+    let n = NameRef::from(&root);
+    let mut h = response_header();
+    h.authorities = 1;
+    h.flags.authoritative = kani::any();
+    let rr = Record {
+        owner: n,
+        class: kani::any(),
+        ttl: 10,
+        data: Rdata::Ns(n),
+    };
+    let result = classify(
+        h,
+        question(&root),
+        std::iter::empty(),
+        std::iter::once(rr),
+        &root,
+        1,
+        &root,
+    );
+    assert_eq!(
+        matches!(result, Some(Decision::Referral)),
+        !h.flags.authoritative && rr.class == 1
+    );
+    assert_eq!(
+        matches!(result, Some(Decision::Complete(Status::NoData, _, 0))),
+        h.flags.authoritative && rr.class != 1
+    );
+}
