@@ -1,0 +1,16 @@
+[package]
+name = "lemma-benchmarks"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dev-dependencies]
+lemma = { path = ".." }
+divan = "0.1.21"
+dns-parser = "0.8.0"
+domain = "0.13.1"
+hickory-proto = "0.26.4"
+
+[[bench]]
+name = "headers"
+harness = false

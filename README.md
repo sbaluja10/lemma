@@ -50,3 +50,10 @@ To run individual proofs, use the following commands.
 - `kani proofs/flags.rs` verifies the bit layout, round trips and Z diagnostic.
 - `kani proofs/header.rs` verifies [header decoding](specs/dns-header.md#header-parser)
   for messages up to 65,535 bytes.
+
+## Performance
+
+We track header speed and heap allocations alongside correctness. The
+[Divan benchmarks](benchmarks/README.md) compare the same decoded fields
+across four Rust libraries under two compiler profiles. The benchmark package
+keeps comparison libraries out of Lemma's dependency graph.
