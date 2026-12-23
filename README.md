@@ -27,7 +27,11 @@ The [Opcode](proofs/opcode.rs) and [BaseRcode](proofs/base_rcode.rs) proofs
 check every possible byte input against [HDR-P07–P09](specs/dns-header.md#acceptance-criteria).
 Both constructors preserve values from 0 through 15 and reject all larger bytes.
 
-Run these checks from the repository root.
+GitHub Actions runs every `proofs/*.rs` file on pushes and pull requests.
+The **Kani proofs** check fails if any proof fails or no proof files are found.
+Run the same suite locally with `bash scripts/verify.sh` from the repository root.
+
+To run individual proofs, use the following commands.
 
 - `kani proofs/opcode.rs` verifies the operation code with [Kani](https://model-checking.github.io/kani/).
 - `kani proofs/base_rcode.rs` verifies the base response code.
