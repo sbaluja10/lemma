@@ -23,19 +23,21 @@ pub enum HeaderDiagnostic {
 
 impl Flags {
     /// Decode every bit, including unassigned codes and the reserved Z bit.
+    #[inline]
     pub fn from_bits(bits: u16) -> Self {
-        let opcode = ((bits >> 11) & 0x0f) as u8;
-        let rcode = (bits & 0x0f) as u8;
+        let [high, low] = bits.to_be_bytes();
+        let opcode = (high >> 3) & 0x0f;
+        let rcode = low & 0x0f;
         Self {
-            is_response: bits & 0x8000 != 0,
+            is_response: high & 0x80 != 0,
             opcode: Opcode::new(opcode).expect("masked to four bits"),
-            authoritative: bits & 0x0400 != 0,
-            truncated: bits & 0x0200 != 0,
-            recursion_desired: bits & 0x0100 != 0,
-            recursion_available: bits & 0x0080 != 0,
-            reserved: bits & 0x0040 != 0,
-            authentic_data: bits & 0x0020 != 0,
-            checking_disabled: bits & 0x0010 != 0,
+            authoritative: high & 0x04 != 0,
+            truncated: high & 0x02 != 0,
+            recursion_desired: high & 0x01 != 0,
+            recursion_available: low & 0x80 != 0,
+            reserved: low & 0x40 != 0,
+            authentic_data: low & 0x20 != 0,
+            checking_disabled: low & 0x10 != 0,
             response_code: BaseRcode::new(rcode).expect("masked to four bits"),
         }
     }

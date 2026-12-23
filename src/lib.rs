@@ -84,6 +84,7 @@ impl Header {
 }
 
 /// Decode only the fixed header. Section contents are outside this check.
+#[inline]
 pub fn parse_header(message: &[u8]) -> Result<Header, HeaderError> {
     if message.len() < HEADER_LEN {
         return Err(HeaderError::HeaderTooShort {

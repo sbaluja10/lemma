@@ -19,7 +19,32 @@ and a CSV summary in `target/measurements/`. Divan 0.1.21 is pinned by this
 package's lockfile. For a single default-profile run, use
 `cargo bench --locked --bench headers -- --sample-count 500 --sample-size 4096`.
 
-## Header decoding comparison
+## Decoder optimisation
+
+On Apple M4, the original ThinLTO benchmark called `parse_header` once per
+header, then loaded fields from a temporary result on the stack. Marking
+the parser and flag decoder `#[inline]` and extracting flags from the two
+individual octets let the optimised loop write the shared fields directly.
+These hints allow inlining across crates. Compiler decisions can vary.
+
+[Before and after](apple-m4-decode.csv) on the same machine and compiler
+as the baseline below. The original binary (`orig`, ba75e63) and the revised
+binary (`final`) ran in shuffled order across both profiles for seven rounds.
+Numbers are medians of run medians in ns/header, using the same fixtures,
+sample counts and batch sizes as the baseline.
+
+| Workload | Default before | Default after | ThinLTO before | ThinLTO after |
+| --- | ---: | ---: | ---: | ---: |
+| Read shared fields | 3.01 | 0.99 | 2.97 | 0.99 |
+| Return a native Header | 2.68 | 2.01 | 2.76 | 1.98 |
+
+The shared-field benchmark lets the compiler eliminate intermediate values
+and overlap work across eight inputs. Returning the full header to the caller
+is a separate workload. Even the unchanged competitors shifted when the binary
+was rebuilt. In the revised ThinLTO build, Lemma and domain both took about
+1 ns/header for shared fields. Treat that as a tie on this workload.
+
+## Original header decoding comparison
 
 Local baseline for [a647ce5](https://github.com/sbaluja10/lemma/commit/a647ce565aee60327833e1367955be214a727694)
 on Apple M4, arm64 macOS 27.4, rustc 1.100.1, one thread.
