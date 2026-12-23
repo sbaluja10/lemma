@@ -1,3 +1,7 @@
+mod opcode;
+
+pub use opcode::{InvalidOpcode, Opcode};
+
 /// The six 16-bit fields at the start of a DNS message.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Header {

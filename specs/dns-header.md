@@ -1,0 +1,83 @@
+# DNS header
+
+This specification defines the contract for decoding and encoding the fixed
+DNS header. The [README](../README.md) describes the implemented API.
+
+## Wire format
+
+| ID | Requirement | Source |
+| --- | --- | --- |
+| HDR-R01 | Each DNS message starts with a header. The six 16-bit words occupy 12 octets. | [RFC 1035 §4.1](https://www.rfc-editor.org/rfc/rfc1035#section-4.1) and [§4.1.1](https://www.rfc-editor.org/rfc/rfc1035#section-4.1.1) |
+| HDR-R02 | The most significant octet of each numeric field comes first. | [RFC 1035 §2.3.2](https://www.rfc-editor.org/rfc/rfc1035#section-2.3.2) |
+| HDR-R03 | The fields occupy the positions below. | [RFC 1035 §4.1.1](https://www.rfc-editor.org/rfc/rfc1035#section-4.1.1) and the [IANA DNS Header Flags registry](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml#dns-parameters-12) |
+| HDR-R04 | Senders clear the remaining reserved bit. Servers ignore unassigned query flags and do not copy them into replies. | [RFC 1035 §4.1.1](https://www.rfc-editor.org/rfc/rfc1035#section-4.1.1), [RFC 8906 §3.1.3](https://www.rfc-editor.org/rfc/rfc8906#section-3.1.3) and [§4](https://www.rfc-editor.org/rfc/rfc8906#section-4) |
+
+Offsets start at the first octet of the DNS message.
+
+| Octets | Field | Meaning |
+| --- | --- | --- |
+| 0–1 | ID | Transaction identifier |
+| 2–3 | Flags and codes | Operation, status and control bits |
+| 4–5 | QDCOUNT | Question entries |
+| 6–7 | ANCOUNT | Answer records |
+| 8–9 | NSCOUNT | Authority records |
+| 10–11 | ARCOUNT | Additional records |
+
+In the flags word, bit 0 is the most significant bit.
+
+| Bits | Field | Meaning |
+| --- | --- | --- |
+| 0 | QR | Query (0) or response (1) |
+| 1–4 | OPCODE | Operation code |
+| 5 | AA | Authoritative answer |
+| 6 | TC | Truncated message |
+| 7 | RD | Recursion desired |
+| 8 | RA | Recursion available |
+| 9 | Z | Reserved |
+| 10 | AD | Authentic data |
+| 11 | CD | Checking disabled |
+| 12–15 | RCODE | Low four bits of the response code |
+
+## Codec contract
+
+These are Lemma's API and validation decisions.
+
+- **HDR-D01** — Decode the first 12 octets independently of the body.
+  Checking whether the declared entries exist belongs to the message parser.
+- **HDR-D11** — The return type of `parse_header` is `Result<Header, HeaderError>`.
+  For inputs shorter than 12 octets, return the `HeaderTooShort` variant of
+  `HeaderError` with `expected` equal to 12 and `actual` equal to the input length.
+  Otherwise, return the decoded header.
+- **HDR-D02–D03** — Preserve every opcode. The resolver decides which operations
+  it supports.
+- **HDR-D04–D06** — Group decoded fields in `Flags`. Use booleans for single bits
+  and distinct `Opcode` and `Rcode` types for the two four-bit values. Reject
+  integers outside 0–15 to prevent silent truncation.
+- **HDR-D07–D10** — Preserve Z when decoding and re-encoding an existing header.
+  Clear Z when constructing a new message. Ignore Z in incoming queries.
+  For an incoming response with Z set, report a non-fatal diagnostic and
+  continue validation. This diagnostic is Lemma policy.
+
+## Acceptance criteria
+
+These criteria describe expected behaviour. They do not assert proof coverage.
+
+| Properties | Basis | Evaluation |
+| --- | --- | --- |
+| HDR-P01 | HDR-R01, HDR-D11 | For each length from 0 through 11, require `HeaderTooShort` with `expected` equal to 12 and `actual` equal to that length. |
+| HDR-P02 | HDR-R01, HDR-D01 | Every input of at least 12 octets must decode successfully. |
+| HDR-P03 | HDR-D01, HDR-D11 | Parsing must never panic, regardless of input length or contents. |
+| HDR-P04 | HDR-D01 | Keep the first 12 octets fixed and vary the suffix. The decoded header must stay identical. |
+| HDR-P05–P06 | HDR-R02–R03, HDR-D02–D03 | Compare decoded fields with independently specified wire examples, including unassigned opcodes and asymmetric byte pairs. |
+| HDR-P07–P09 | HDR-D06 | Check all 256 byte values for each type. Accept and preserve 0–15 exactly. Reject 16–255. Every constructed value must fit in four bits. |
+| HDR-P10–P12 | HDR-R03, HDR-D04–D06 | Check both round-trip directions across all 65,536 flag combinations. Check each bit position independently so matching encoder and decoder errors cannot cancel out. |
+| HDR-P13–P14 | HDR-R04, HDR-D07–D10 | Check both Z values on replay and require zero on new messages. Check query and response handling separately. |
+| HDR-P15–P16 | HDR-R01–R03, HDR-D10 | Encoding any representable header must produce exactly 12 octets. Decoding them must recover every original field. |
+
+## Verification evidence
+
+The [Opcode harness](../proofs/opcode.rs) checks HDR-P07–P09 for
+[`Opcode::new` and `Opcode::value`](../src/opcode.rs) with an unrestricted
+`u8` input. It also checks that the error reports the rejected byte.
+Run `kani proofs/opcode.rs` from the repository root with Kani 0.69.0.
+This harness covers only the public constructor and accessor for `Opcode`.
