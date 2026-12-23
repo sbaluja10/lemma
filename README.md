@@ -23,12 +23,13 @@ For every property we can prove, we use a machine-checked proof and omit
 unit and integration tests that duplicate it. We keep tests for behaviour
 outside the scope or assumptions of our proofs.
 
-The [Opcode proof](proofs/opcode.rs) checks every possible byte input against
-[HDR-P07–P09](specs/dns-header.md#acceptance-criteria). It verifies that the
-constructor preserves values from 0 through 15 and rejects all larger bytes.
+The [Opcode](proofs/opcode.rs) and [BaseRcode](proofs/base_rcode.rs) proofs
+check every possible byte input against [HDR-P07–P09](specs/dns-header.md#acceptance-criteria).
+Both constructors preserve values from 0 through 15 and reject all larger bytes.
 
 Run these checks from the repository root.
 
-- `kani proofs/opcode.rs` runs the proof with [Kani](https://model-checking.github.io/kani/).
+- `kani proofs/opcode.rs` verifies the operation code with [Kani](https://model-checking.github.io/kani/).
+- `kani proofs/base_rcode.rs` verifies the base response code.
 - `kani proofs/header.rs` verifies [header decoding](specs/dns-header.md#header-parser)
   for messages up to 65,535 bytes.

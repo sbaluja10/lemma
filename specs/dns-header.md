@@ -51,8 +51,9 @@ These are Lemma's API and validation decisions.
 - **HDR-D02–D03** — Preserve every opcode. The resolver decides which operations
   it supports.
 - **HDR-D04–D06** — Group decoded fields in `Flags`. Use booleans for single bits
-  and distinct `Opcode` and `Rcode` types for the two four-bit values. Reject
-  integers outside 0–15 to prevent silent truncation.
+  and distinct `Opcode` and `BaseRcode` types for the two four-bit values. Reject
+  integers outside 0–15 to prevent silent truncation. `BaseRcode` excludes the
+  eight bits carried in the EDNS OPT record ([RFC 6891 §6.1.3](https://www.rfc-editor.org/rfc/rfc6891#section-6.1.3)).
 - **HDR-D07–D10** — Preserve Z when decoding and re-encoding an existing header.
   Clear Z when constructing a new message. Ignore Z in incoming queries.
   For an incoming response with Z set, report a non-fatal diagnostic and
@@ -94,8 +95,11 @@ Longer Rust slices remain outside this proof.
 
 ### Four-bit codes
 
-The [Opcode harness](../proofs/opcode.rs) checks HDR-P07–P09 for
-[`Opcode::new` and `Opcode::value`](../src/opcode.rs) with an unrestricted
-`u8` input. It also checks that the error reports the rejected byte.
-Run `kani proofs/opcode.rs` from the repository root with Kani 0.69.0.
-This harness covers only the public constructor and accessor for `Opcode`.
+Both harnesses check HDR-P07–P09 for the public constructor and accessor
+with an unrestricted `u8` input. They also check that the error reports the
+rejected byte. Run each harness from the repository root with Kani 0.69.0.
+
+| Implementation | Proof harness | Command |
+| --- | --- | --- |
+| [Opcode](../src/opcode.rs) | [opcode_constructor](../proofs/opcode.rs) | `kani proofs/opcode.rs` |
+| [BaseRcode](../src/base_rcode.rs) | [base_rcode_constructor](../proofs/base_rcode.rs) | `kani proofs/base_rcode.rs` |

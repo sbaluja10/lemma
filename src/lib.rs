@@ -1,5 +1,7 @@
+mod base_rcode;
 mod opcode;
 
+pub use base_rcode::{BaseRcode, InvalidBaseRcode};
 pub use opcode::{InvalidOpcode, Opcode};
 
 /// The six 16-bit fields at the start of a DNS message.
