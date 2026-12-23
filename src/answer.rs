@@ -1,0 +1,131 @@
+//! Only retained DNS data crosses the packet lifetime.
+use crate::{Name, NameRef, Rdata};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Status {
+    Positive,
+    NoData,
+    NxDomain,
+}
+
+/// An IN record's data, independent of the original packet and compression offsets.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Value {
+    A(Ipv4Addr),
+    Aaaa(Ipv6Addr),
+    Ns(Box<Name>),
+    Cname(Box<Name>),
+    Ptr(Box<Name>),
+    Mx {
+        preference: u16,
+        exchange: Box<Name>,
+    },
+    Soa(Box<ZoneInfo>),
+    /// Raw DNS character strings, including their length octets.
+    Txt(Box<[u8]>),
+    Unknown {
+        kind: u16,
+        bytes: Box<[u8]>,
+    },
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct ZoneInfo {
+    pub mname: Name,
+    pub rname: Name,
+    pub serial: u32,
+    pub refresh: u32,
+    pub retry: u32,
+    pub expire: u32,
+    pub minimum: u32,
+}
+
+#[derive(Debug)]
+pub struct Answer {
+    pub canonical_name: Name,
+    pub status: Status,
+    pub records: Box<[Value]>,
+    pub(crate) expires: Instant,
+}
+
+impl Answer {
+    /// Remaining cache lifetime, including every followed alias.
+    pub fn remaining(&self) -> Duration {
+        self.expires.saturating_duration_since(Instant::now())
+    }
+    pub fn addresses(&self) -> impl Iterator<Item = IpAddr> + '_ {
+        self.records.iter().filter_map(|value| match value {
+            Value::A(ip) => Some(IpAddr::V4(*ip)),
+            Value::Aaaa(ip) => Some(IpAddr::V6(*ip)),
+            _ => None,
+        })
+    }
+}
+
+pub(crate) fn own(name: NameRef<'_>) -> Name {
+    Name::from_labels(name.labels()).expect("validated message name")
+}
+
+pub(crate) fn matches(name: NameRef<'_>, expected: &Name) -> bool {
+    let mut labels = expected.labels();
+    for part in name.labels() {
+        if !labels
+            .next()
+            .is_some_and(|other| part.eq_ignore_ascii_case(other))
+        {
+            return false;
+        }
+    }
+    labels.next().is_none()
+}
+
+impl Rdata<'_> {
+    pub fn kind(&self) -> u16 {
+        match self {
+            Self::A(_) => 1,
+            Self::Ns(_) => 2,
+            Self::Cname(_) => 5,
+            Self::Soa(_) => 6,
+            Self::Ptr(_) => 12,
+            Self::Minfo { .. } => 14,
+            Self::Mx { .. } => 15,
+            Self::Txt(_) => 16,
+            Self::Aaaa(_) => 28,
+            Self::Mail { kind, .. } | Self::Unknown { kind, .. } => *kind,
+        }
+    }
+
+    pub(crate) fn retained(self) -> Value {
+        match self {
+            Self::A(ip) => Value::A((*ip).into()),
+            Self::Aaaa(ip) => Value::Aaaa((*ip).into()),
+            Self::Cname(n) => Value::Cname(Box::new(own(n))),
+            Self::Ns(n) => Value::Ns(Box::new(own(n))),
+            Self::Ptr(n) => Value::Ptr(Box::new(own(n))),
+            Self::Mx {
+                preference,
+                exchange,
+            } => Value::Mx {
+                preference,
+                exchange: Box::new(own(exchange)),
+            },
+            Self::Soa(s) => Value::Soa(Box::new(ZoneInfo {
+                mname: own(s.mname),
+                rname: own(s.rname),
+                serial: s.serial,
+                refresh: s.refresh,
+                retry: s.retry,
+                expire: s.expire,
+                minimum: s.minimum,
+            })),
+            Self::Txt(bytes) => Value::Txt(bytes.into()),
+            Self::Unknown { kind, bytes } => Value::Unknown {
+                kind,
+                bytes: bytes.into(),
+            },
+            Self::Mail { .. } | Self::Minfo { .. } => unreachable!("unsupported mailbox question"),
+        }
+    }
+}

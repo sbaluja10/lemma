@@ -1,0 +1,188 @@
+//! Blocking, single-server DNS exchanges.
+use crate::{
+    parse_header, parse_message, write_message, Header, Name, Question, HEADER_LEN, MAX_NAME_LEN,
+};
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
+use std::time::{Duration, Instant};
+
+pub trait Exchange: Send + Sync {
+    /// Ask one IN question with recursion disabled. Return the DNS wire message.
+    fn exchange(
+        &self,
+        server: SocketAddr,
+        name: &Name,
+        qtype: u16,
+        deadline: Instant,
+    ) -> io::Result<Vec<u8>>;
+}
+
+#[derive(Default)]
+pub struct DnsTransport;
+
+const IN: u16 = 1;
+
+// The only question is the first name in the packet, so there is no prior
+// suffix to compress against. Match before walking any untrusted RR sections.
+pub(crate) fn matches_question(packet: &[u8], id: u16, name: &Name, qtype: u16) -> Option<Header> {
+    let header = parse_header(packet).ok()?;
+    let flags = header.flags;
+    if header.id != id
+        || header.questions != 1
+        || !flags.is_response
+        || flags.opcode.value() != 0
+        || flags.recursion_desired
+        || flags.checking_disabled
+    {
+        return None;
+    }
+    let end = HEADER_LEN + name.as_wire().len();
+    // Length octets are <= 63, outside the ASCII letter ranges.
+    if !packet
+        .get(HEADER_LEN..end)?
+        .eq_ignore_ascii_case(name.as_wire())
+        || packet.get(end..end + 2)? != qtype.to_be_bytes()
+        || packet.get(end + 2..end + 4)? != IN.to_be_bytes()
+    {
+        return None;
+    }
+    Some(header)
+}
+
+fn remaining(deadline: Instant) -> io::Result<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        Err(ErrorKind::TimedOut.into())
+    } else {
+        Ok(left)
+    }
+}
+
+// Socket timeouts apply per syscall. Recompute even after a partial frame,
+// an interrupted call or a platform-specific early timeout.
+fn timed<T>(
+    deadline: Instant,
+    mut operation: impl FnMut(Duration) -> io::Result<T>,
+) -> io::Result<T> {
+    loop {
+        match operation(remaining(deadline)?) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::Interrupted | ErrorKind::WouldBlock | ErrorKind::TimedOut
+                ) =>
+            {
+                continue
+            }
+            result => {
+                remaining(deadline)?;
+                return result;
+            }
+        }
+    }
+}
+
+#[cfg(not(kani))]
+impl Exchange for DnsTransport {
+    fn exchange(
+        &self,
+        server: SocketAddr,
+        name: &Name,
+        qtype: u16,
+        deadline: Instant,
+    ) -> io::Result<Vec<u8>> {
+        remaining(deadline)?;
+        let id = getrandom::u32().map_err(|e| io::Error::other(e.to_string()))? as u16;
+        let question = Question {
+            name: name.into(),
+            qtype,
+            qclass: IN,
+        };
+        // Reserve the TCP length prefix so fallback needs no new query buffer.
+        let mut frame = [0; 2 + HEADER_LEN + MAX_NAME_LEN + 4];
+        let len = write_message(
+            &mut frame[2..],
+            Header::query(id),
+            &[question],
+            &[],
+            &[],
+            &[],
+        )
+        .map_err(|e| io::Error::new(ErrorKind::InvalidInput, e))?;
+        let socket = if server.is_ipv4() {
+            UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?
+        } else {
+            UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))?
+        };
+        socket.connect(server)?;
+        let sent = timed(deadline, |left| {
+            socket.set_write_timeout(Some(left))?;
+            socket.send(&frame[2..2 + len])
+        })?;
+        if sent != len {
+            return Err(ErrorKind::WriteZero.into());
+        }
+
+        // Avoid accepting a locally truncated datagram as a complete packet.
+        let mut buf = [0; u16::MAX as usize];
+        loop {
+            let n = timed(deadline, |left| {
+                socket.set_read_timeout(Some(left))?;
+                socket.recv(&mut buf)
+            })?;
+            let packet = &buf[..n];
+            let Some(header) = matches_question(packet, id, name, qtype) else {
+                continue;
+            };
+            if header.flags.truncated {
+                frame[..2].copy_from_slice(&(len as u16).to_be_bytes());
+                let reply = tcp(server, &frame[..2 + len], deadline)?;
+                if !matches_question(&reply, id, name, qtype).is_some_and(|h| !h.flags.truncated) {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "unmatched or truncated TCP response",
+                    ));
+                }
+                parse_message(&reply).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
+                remaining(deadline)?;
+                return Ok(reply);
+            }
+            if parse_message(packet).is_ok() {
+                remaining(deadline)?;
+                return Ok(packet.to_vec());
+            }
+        }
+    }
+}
+
+fn tcp(server: SocketAddr, mut frame: &[u8], deadline: Instant) -> io::Result<Vec<u8>> {
+    let mut stream = TcpStream::connect_timeout(&server, remaining(deadline)?)?;
+    while !frame.is_empty() {
+        let n = timed(deadline, |left| {
+            stream.set_write_timeout(Some(left))?;
+            stream.write(frame)
+        })?;
+        if n == 0 {
+            return Err(ErrorKind::WriteZero.into());
+        }
+        frame = &frame[n..];
+    }
+    let mut read = |mut bytes: &mut [u8]| -> io::Result<()> {
+        while !bytes.is_empty() {
+            let n = timed(deadline, |left| {
+                stream.set_read_timeout(Some(left))?;
+                stream.read(bytes)
+            })?;
+            if n == 0 {
+                return Err(ErrorKind::UnexpectedEof.into());
+            }
+            bytes = &mut bytes[n..];
+        }
+        Ok(())
+    };
+    let mut prefix = [0; 2];
+    read(&mut prefix)?;
+    let mut reply = vec![0; u16::from_be_bytes(prefix) as usize];
+    read(&mut reply)?;
+    Ok(reply)
+}

@@ -1,8 +1,40 @@
 ![Lemma — A recursive DNS resolver in Rust](assets/lemma.png)
 
-Lemma is a DNS codec in Rust with borrowed [message views](specs/dns-message.md),
-[headers](specs/dns-header.md) and [domain names](specs/dns-names.md).
-Network lookups are not yet supported.
+Lemma is a blocking recursive DNS resolver library in Rust. It follows
+delegations from root hints, validates upstream responses, follows CNAMEs
+and caches answers across callers.
+
+## Resolve a name
+
+```sh
+cargo run --release --example resolve -- example.org A
+```
+
+```rust
+use lemma::{Name, Resolver, Status};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let resolver = Resolver::default();
+    let result = resolver.resolve(&Name::from_ascii("example.org")?, 1)?;
+    if result.status == Status::Positive {
+        for ip in result.addresses() {
+            println!("{ip}");
+        }
+    }
+    Ok(())
+}
+```
+
+Reuse one resolver across lookups. Share it with `Arc` across threads.
+The default configuration needs direct outbound UDP and TCP port 53.
+It uses the [iterative algorithm](specs/recursive-resolution.md),
+[upstream transport](specs/dns-transport.md) and a [bounded cache](specs/dns-cache.md).
+NXDOMAIN and NODATA are distinct outcomes. This library does not validate
+DNSSEC or implement EDNS, encrypted transport or a listening DNS service.
+Use a separate network policy to limit reachable destinations.
+
+The [message codec](specs/dns-message.md), [header](specs/dns-header.md)
+and [name](specs/dns-names.md) APIs are also available separately.
 
 ## DNS messages
 
@@ -100,6 +132,14 @@ To run individual proofs, use the following commands.
 - `kani proofs/name_limits.rs` verifies label sizes and pointer arithmetic.
 - `kani proofs/name.rs` checks token decoding and [selected name shapes](specs/dns-names.md#verification-evidence).
 - `kani proofs/message.rs` checks [message properties and bounds](specs/dns-message.md#verification-evidence).
+
+- `kani proofs/resolution.rs` checks TTLs, work accounting, response decisions and selected zone boundaries.
+- `kani proofs/cache.rs` checks freshness, deadlines and capacity decisions.
+- `kani proofs/transport.rs` checks matching for root questions.
+
+The resolver's network I/O, recursive traversal and concurrency are exercised
+by tests. The Kani harnesses verify specific properties under the bounds in
+each specification. Line coverage alone cannot establish RFC conformance.
 
 ## Performance
 

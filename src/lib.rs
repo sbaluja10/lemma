@@ -108,3 +108,20 @@ pub fn parse_header(message: &[u8]) -> Result<Header, HeaderError> {
         additionals: u16::from_be_bytes([message[10], message[11]]),
     })
 }
+
+#[cfg(not(kani))]
+mod answer;
+#[cfg(not(kani))]
+mod cache;
+#[cfg(not(kani))]
+mod policy;
+#[cfg(not(kani))]
+mod resolver;
+#[cfg(not(kani))]
+mod roots;
+#[cfg(not(kani))]
+pub mod transport;
+#[cfg(not(kani))]
+pub use answer::{Answer, Status, Value, ZoneInfo};
+#[cfg(not(kani))]
+pub use resolver::{Config, ResolveError, Resolver};
