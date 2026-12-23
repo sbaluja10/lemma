@@ -1,7 +1,6 @@
-# Lemma
+![Lemma — A recursive DNS resolver in Rust](assets/lemma.png)
 
-Lemma is a Rust library for recursive DNS resolution. It currently supports
-DNS header parsing. Network lookups are not yet supported.
+Lemma currently supports DNS header parsing. Network lookups are not yet supported.
 
 ## DNS header parsing
 
