@@ -27,10 +27,14 @@ The transport owns transaction matching. The resolver owns DNS semantics.
 
 Use one blocking lookup per caller, with shared cache and coalescing.
 The interface returns immutable answer sets. TTLs use monotonic time.
-Only final answers enter the answer cache. An alias chain cannot extend the
-lifetime of the terminal record set. Referrals and glue are scoped to the
-current resolution. DNSSEC validation and authoritative service are outside
-this interface.
+An alias chain cannot extend the lifetime of the terminal record set.
+[Routes](../src/routes.rs) store a separate hint per delegated zone after
+an endpoint supplied a usable response. The hint inherits the minimum
+of the delegation and address TTLs, including any address dependency.
+It never supplies an answer, and hits do not extend its lifetime.
+The route table has its own limit equal to the configured answer capacity.
+Both caches are disabled when capacity is zero. DNSSEC validation and
+authoritative service are outside this interface.
 
 ## Scope and limits
 
@@ -42,13 +46,19 @@ Explicit root addresses are trusted. Learned addresses pass a basic filter
 for private and special-use ranges unless explicitly enabled. This filter
 is not an egress firewall. The caller controls the destination port.
 
-The resolver follows CNAMEs via independent lookups. It requires an SOA
-for NODATA and accepts an authoritative NXDOMAIN without an SOA for one
-transaction. NXDOMAIN caching is conservative and scoped to QTYPE.
-No delegation cache, DNSSEC, EDNS, DNAME processing or zone transfers.
-A nonresponsive child can exhaust the lookup before a different parent
-is consulted. The transport and cache specifications describe their own
-limits. Running a public recursive service requires additional protections.
+The resolver follows CNAMEs via independent lookups. Only direct NXDOMAIN
+applies across query types. A negative answer behind a CNAME stays typed.
+Authoritative NXDOMAIN without an SOA and empty authoritative NOERROR
+without NS or SOA last one transaction. Resolution failures returned
+before the local deadline are suppressed for one second. An expired
+caller deadline is never published. See [cache policy](dns-cache.md).
+
+The resolver tries a cached route before the roots, falls back to remaining
+parent candidates, and keeps AAAA discovery available if IPv4 fails. Within
+one resolution a destination is tried once per name and type. The shared
+budget can still run out before all alternatives are reached. The library
+does not implement DNSSEC, EDNS, DNAME synthesis or zone transfers.
+Running a public recursive service requires additional protections.
 
 ## Verification evidence
 
@@ -58,8 +68,13 @@ limits. Running a public recursive service requires additional protections.
   candidate and one-label current zone, a closer cut matches exactly
   the query's last two labels after ASCII folding. A separate binary-label
   case rejects a false suffix starting inside label data.
+- RES-02 — For a one-label parent and two-label NS and owner, each label
+  one arbitrary octet, glue selection requires both the parent suffix and
+  the exact NS owner under ASCII folding. Separate checks cover every IPv4
+  and IPv6 address for selected special-use exclusions. They do not establish
+  routability or the authenticity of a referral.
 - RES-03 — Every combination of base response code, authority, matching
-  data, alias and SOA presence selects the specified action. The proof
+  data, alias, empty answer, NS and SOA presence selects the specified action. The proof
   assumes correct candidate filtering.
 - RES-04 — Every pair of 32-bit TTL and minimum values yields the lower
   bound after high-bit handling.

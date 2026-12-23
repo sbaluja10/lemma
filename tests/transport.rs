@@ -11,6 +11,7 @@ fn query(socket: &UdpSocket) -> (Vec<u8>, SocketAddr) {
     socket.set_read_timeout(Some(LIMIT)).unwrap();
     let mut buf = [0; 512];
     let (n, peer) = socket.recv_from(&mut buf).unwrap();
+    assert!(peer.port() >= 49152);
     let packet = &buf[..n];
     let message = parse_message(packet).unwrap();
     assert_eq!(message.header(), Header::query(message.header().id));
@@ -53,7 +54,9 @@ fn ignores_wrong_source_unmatched_tc_and_malformed_data() {
         socket.send_to(&packet, peer).unwrap();
         packet[offset] ^= mask;
     }
-    socket.send_to(&packet[..n - 1], peer).unwrap();
+    for end in 12..n {
+        socket.send_to(&packet[..end], peer).unwrap();
+    }
     packet[2] = 0x80;
     packet.push(0);
     socket.send_to(&packet, peer).unwrap();

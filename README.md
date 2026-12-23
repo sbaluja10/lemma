@@ -132,14 +132,24 @@ To run individual proofs, use the following commands.
 - `kani proofs/name_limits.rs` verifies label sizes and pointer arithmetic.
 - `kani proofs/name.rs` checks token decoding and [selected name shapes](specs/dns-names.md#verification-evidence).
 - `kani proofs/message.rs` checks [message properties and bounds](specs/dns-message.md#verification-evidence).
-
 - `kani proofs/resolution.rs` checks TTLs, work accounting, response decisions and selected zone boundaries.
 - `kani proofs/cache.rs` checks freshness, deadlines and capacity decisions.
-- `kani proofs/transport.rs` checks matching for root questions.
+- `kani proofs/transport.rs` checks ID and port selection, root questions and single-byte label UDP decisions.
 
 The resolver's network I/O, recursive traversal and concurrency are exercised
 by tests. The Kani harnesses verify specific properties under the bounds in
 each specification. Line coverage alone cannot establish RFC conformance.
+
+### Measure source coverage
+
+Run `python3 scripts/coverage.py` with Python 3.9+, Kani 0.69.0 and
+`rustup component add llvm-tools-preview`. Set `KANI` to a Kani executable
+or `LLVM_BIN` to the matching LLVM tools directory if needed.
+The report in `target/coverage/summary.json` counts executable lines in
+`src/` reached by successful Kani harnesses, integration tests or either.
+The denominator comes from the instrumented integration build. It excludes
+in-module tests and can omit code absent from those binaries. A line reached
+by a proof may still have behavior outside that proof's assertions or bounds.
 
 ## Performance
 
@@ -147,3 +157,7 @@ The [Divan benchmarks](benchmarks/README.md) track CPU time and heap
 allocations. Four Rust libraries are compared on header fields. Three are
 compared on name decoding and IPv4 answer extraction. The benchmark package
 keeps comparison libraries out of Lemma's dependency graph.
+
+The [recursive resolver benchmark](benchmarks/README.md#recursive-resolution)
+compares cold lookups, same-zone lookups and cache hits with Hickory Recursor
+against a private two-server loopback hierarchy.

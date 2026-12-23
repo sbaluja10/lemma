@@ -9,25 +9,42 @@ its own flight or for capacity it holds.
 
 | ID | Rule | Reference |
 | --- | --- | --- |
-| CAC-R01 | Match QNAME and QTYPE within class IN. Use Name equality and hashing, which fold only ASCII letters. | [RFC 1035 §4.1.2](https://www.rfc-editor.org/rfc/rfc1035#section-4.1.2), [RFC 4343 §3](https://www.rfc-editor.org/rfc/rfc4343#section-3) |
+| CAC-R01 | Match QNAME and QTYPE within class IN, except for direct NXDOMAIN. Use Name equality and hashing, which fold only ASCII letters. | [RFC 1035 §4.1.2](https://www.rfc-editor.org/rfc/rfc1035#section-4.1.2), [RFC 4343 §3](https://www.rfc-editor.org/rfc/rfc4343#section-3) |
 | CAC-R02 | Reuse only before expiry. A zero TTL permits use in the originating transaction only. Hits leave the original expiry unchanged. | [RFC 1035 §3.2.1](https://www.rfc-editor.org/rfc/rfc1035#section-3.2.1), [RFC 2181 §8](https://www.rfc-editor.org/rfc/rfc2181#section-8) |
 | CAC-R03 | Combine outstanding requests for the same question. | [RFC 9520 §1.2](https://www.rfc-editor.org/rfc/rfc9520#section-1.2) |
+| CAC-R04 | Cache direct NXDOMAIN by QNAME within IN. Keep NODATA and results reached via aliases specific to the original question. | [RFC 2308 §5](https://www.rfc-editor.org/rfc/rfc2308#section-5) |
+| CAC-R05 | Suppress repeated queries for a cached resolution failure. Cache by question for one second, with a hard upper bound of five minutes. | [RFC 9520 §3.2](https://www.rfc-editor.org/rfc/rfc9520#section-3.2) |
 
 The caller computes expiry across all required records and handles TTL
-aging on output. Cacheable negative answers must be values with an expiry
-derived under [RFC 2308 §5](https://www.rfc-editor.org/rfc/rfc2308#section-5).
-This layer shares an error only with callers already waiting on that flight.
-It does not implement the separate resolution failure caching required by
-[RFC 9520](https://www.rfc-editor.org/rfc/rfc9520).
+aging on output. Negative answers require an SOA and use the lesser of
+its TTL and MINIMUM. The resolver identifies direct NXDOMAIN. An alias
+owner exists even if the target does not.
+
+The failure policy supplies a duration from resolution completion. Zero
+shares the error only with callers already waiting on that flight. A
+caller deadline reached before publication always prevents caching and
+causes followers to retry. The resolver uses a fixed one-second lifetime
+for selected failures, without backoff. Durations above five minutes are
+clamped. Hits never extend a failure. This top-level cache does not
+control retries at individual servers or ancestor zones.
 
 ## Concurrency and limits
 
-- A hit takes one mutex and one hash lookup. Value cloning, eviction
-  destructors and resolution run outside the mutex.
-- Ready entries and active resolutions share one entry limit. An expired
-  match is replaced on demand. At capacity, a miss evicts an arbitrary
-  ready entry or waits if every slot is active. A zero limit disables
-  storage and coalescing. The limit counts entries, excluding value sizes,
+- A hit takes one mutex and looks up the name, then the type for typed
+  entries. The ready map and followers share the flight allocation.
+  Resolution, policy callbacks, result cloning and evicted value
+  destructors run outside the mutex.
+- Different types may resolve concurrently. Under the mutex, a direct
+  NXDOMAIN retires every ready entry for the name. A later typed DNS
+  result retires a conflicting NXDOMAIN, even for zero TTL. A failure
+  cannot displace a fresh NXDOMAIN at publication. Neither publication
+  cancels existing flights. Joined callers retain the outcome of their
+  own generation, subject to its expiry and their deadline.
+- Ready answers, failures and active resolutions share one entry limit.
+  An expired match is replaced on demand. At capacity, a miss evicts an
+  arbitrary ready entry (including an unexpired failure) or waits if every
+  slot is active. A zero limit disables storage and coalescing. The
+  limit counts entries, excluding value sizes,
   caller threads and completed results still held by returning callers.
 - A leader publishes its outcome and releases its slot under the same
   mutex. Followers recheck their own deadline and expiry after waking.
@@ -41,9 +58,11 @@ It does not implement the separate resolution failure caching required by
 
 Run `kani proofs/cache.rs` for the production [policy](../src/cache_policy.rs).
 The harnesses check strict time comparisons over arbitrary integer ticks
-and one admission step over all valid entry counts, including overflow
-boundaries. They assume an ordered clock and consistent counts.
+and bounded admission and publication over valid counts, including
+overflow boundaries. They also check publication conflicts and the
+five-minute failure limit. They assume an ordered clock and consistent counts.
 
 Run `cargo test --lib cache::` for key matching, expiry, capacity, independent
-leaders, coalescing, error sharing, panic recovery and timeouts. These tests
-exercise real threads. Kani does not model scheduling, locks or DNS I/O.
+leaders, coalescing, failure caching, NXDOMAIN races, panic recovery and
+timeouts. These tests exercise real threads. Kani does not model scheduling,
+locks or DNS I/O.

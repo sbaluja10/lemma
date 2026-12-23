@@ -1,5 +1,6 @@
 //! Pure decisions shared by iterative resolution and the Kani harnesses.
-use crate::Name;
+use crate::{Name, NameRef};
+use std::net::IpAddr;
 
 pub fn ttl(seconds: u32) -> u32 {
     if seconds > i32::MAX as u32 {
@@ -49,14 +50,63 @@ pub enum Action {
 }
 
 /// Candidates have already been filtered by name, class, and zone.
-pub fn decide(rcode: u8, authoritative: bool, answer: bool, alias: bool, soa: bool) -> Action {
+pub fn decide(
+    rcode: u8,
+    authoritative: bool,
+    answer: bool,
+    alias: bool,
+    soa: bool,
+    has_ns: bool,
+    empty_answer: bool,
+) -> Action {
     use self::Action::*;
     match (rcode, authoritative, answer, alias, soa) {
         (0, true, true, false, _) => Answer,
         (0 | 3, true, false, true, _) => Alias,
         (3, true, false, false, _) => NameError,
-        (0, true, false, false, true) => NoData,
-        (0, false, false, false, false) => Referral,
+        (0, true, false, false, _) if soa || (empty_answer && !has_ns) => NoData,
+        (0, false, false, false, false) if has_ns => Referral,
         _ => Retry,
+    }
+}
+
+pub(crate) fn matches(name: NameRef<'_>, expected: &Name) -> bool {
+    let mut labels = expected.labels();
+    for part in name.labels() {
+        if !labels
+            .next()
+            .is_some_and(|other| part.eq_ignore_ascii_case(other))
+        {
+            return false;
+        }
+    }
+    labels.next().is_none()
+}
+
+pub fn accept_glue(parent: &Name, target: &Name, owner: NameRef<'_>) -> bool {
+    within(target, parent) && matches(owner, target)
+}
+
+// Apply to learned destinations. Explicitly configured root addresses are trusted.
+pub fn public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let [a, b, c, _] = v.octets();
+            !(a == 0
+                || a >= 224
+                || v.is_loopback()
+                || v.is_private()
+                || v.is_link_local()
+                || v.is_documentation()
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 198 && (18..=19).contains(&b))
+                || (a == 192 && b == 0 && c == 0))
+        }
+        IpAddr::V6(v) => {
+            let [a, b, ..] = v.segments();
+            (0x2000..0x4000).contains(&a)
+                && a != 0x2002
+                && !(a == 0x2001 && (b == 0xdb8 || b < 0x200))
+        }
     }
 }

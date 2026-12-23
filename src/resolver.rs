@@ -1,13 +1,15 @@
 //! Blocking, iterative resolution. See specs/recursive-resolution.md.
+use crate::routes::Routes;
 use crate::{
-    answer::{matches, own},
+    answer::own,
     cache::Cache,
     parse_message,
-    policy::{self, Action},
+    policy::{self, matches, Action},
     roots,
     transport::{DnsTransport, Exchange},
     Answer, Message, Name, Rdata, Status,
 };
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -72,6 +74,7 @@ pub struct Resolver<T = DnsTransport> {
     transport: T,
     cache: Cache<Arc<Answer>, ResolveError>,
     rotation: AtomicUsize,
+    routes: Routes,
 }
 
 impl Default for Resolver<DnsTransport> {
@@ -84,6 +87,7 @@ struct Work {
     deadline: Instant,
     remaining: u16,
     active: Vec<(Name, u16)>,
+    attempts: HashSet<(Name, u16, IpAddr)>,
 }
 
 enum Step {
@@ -95,23 +99,36 @@ enum Step {
 struct Delegation {
     zone: Name,
     servers: Vec<IpAddr>,
-    external: Vec<Name>,
+    external: Vec<(Name, u16)>,
+    expires: Option<Instant>,
 }
 
 impl<T: Exchange> Resolver<T> {
     pub fn new(config: Config, transport: T) -> Self {
-        let cache = Cache::new(config.cache_capacity);
+        let cache = Cache::with_policy(
+            config.cache_capacity,
+            |answer: &Arc<Answer>| answer.status == Status::NxDomain && !answer.followed_alias,
+            |error| match error {
+                ResolveError::NoNameserver
+                | ResolveError::Cycle
+                | ResolveError::Budget
+                | ResolveError::Timeout => Duration::from_secs(1),
+                _ => Duration::ZERO,
+            },
+        );
+        let routes = Routes::new(config.cache_capacity);
         Self {
             config,
             transport,
             cache,
+            routes,
             rotation: AtomicUsize::new(0),
         }
     }
 
     /// Resolve a single absolute IN question. NXDOMAIN and NODATA are DNS outcomes.
     pub fn resolve(&self, name: &Name, qtype: u16) -> Result<Arc<Answer>, ResolveError> {
-        if matches!(qtype,0|3|4|7..=9|14|41|249..=255|65535) {
+        if matches!(qtype, 0 | 3 | 4 | 7..=9 | 14 | 41 | 249..=255 | 65535) {
             return Err(ResolveError::UnsupportedType);
         }
         let deadline = Instant::now()
@@ -129,6 +146,7 @@ impl<T: Exchange> Resolver<T> {
                     deadline,
                     remaining: self.config.max_exchanges,
                     active: Vec::new(),
+                    attempts: HashSet::new(),
                 };
                 let answer = self.search(name, qtype, &mut work)?;
                 let expires = answer.expires;
@@ -155,89 +173,118 @@ impl<T: Exchange> Resolver<T> {
     }
 
     fn walk(&self, name: &Name, qtype: u16, work: &mut Work) -> Result<Box<Answer>, ResolveError> {
-        let mut cut = Delegation {
+        let mut root = Delegation {
             zone: Name::ROOT,
             servers: self.config.roots.clone(),
             external: Vec::new(),
+            expires: None,
         };
-        let start = self.rotation.fetch_add(1, Ordering::Relaxed) % cut.servers.len();
-        cut.servers.rotate_left(start);
+        let start = self.rotation.fetch_add(1, Ordering::Relaxed) % root.servers.len();
+        root.servers.rotate_left(start);
+        root.servers.reverse();
+        let mut parents = Vec::new();
+        let mut cut = if let Some((zone, server)) = self.routes.closest(name) {
+            parents.push(root);
+            Delegation {
+                zone,
+                servers: vec![server],
+                external: Vec::new(),
+                expires: None,
+            }
+        } else {
+            root
+        };
         let mut last = ResolveError::NoNameserver;
         loop {
-            let mut next = None;
-            for &server in &cut.servers {
-                let now = Instant::now();
-                if now >= work.deadline {
-                    return Err(ResolveError::Timeout);
-                }
-                if !policy::charge(&mut work.remaining) {
-                    return Err(ResolveError::Budget);
-                }
-                let deadline = now + self.config.attempt_timeout.min(work.deadline - now);
-                let address = SocketAddr::new(server, self.config.port);
-                let packet = match self.transport.exchange(address, name, qtype, deadline) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        if e.kind() == std::io::ErrorKind::TimedOut {
-                            last = ResolveError::Timeout
-                        }
-                        continue;
-                    }
-                };
-                if Instant::now() >= work.deadline {
-                    return Err(ResolveError::Timeout);
-                }
-                let Ok(message) = parse_message(&packet) else {
-                    continue;
-                };
-                match self.interpret(&message, name, qtype, &cut.zone) {
-                    Some(Step::Done(answer)) => return Ok(answer),
-                    Some(Step::Alias(target, expires)) => {
-                        let mut answer = self.search(&target, qtype, work)?;
-                        answer.expires = answer.expires.min(expires);
-                        return Ok(answer);
-                    }
-                    Some(Step::Delegate(child)) => {
-                        next = Some(*child);
-                        break;
-                    }
-                    None => continue,
-                }
+            let now = Instant::now();
+            if now >= work.deadline {
+                return Err(ResolveError::Timeout);
             }
-            if let Some(child) = next {
-                cut = child;
-                last = ResolveError::NoNameserver;
-                continue;
+            if work.remaining == 0 {
+                return Err(ResolveError::Budget);
             }
-            // Use alternate, independently resolved NS names only after glue fails.
-            cut.servers.clear();
-            let Some(ns) = cut.external.pop() else {
-                return Err(last);
-            };
-            for ty in [1, 28] {
-                match self.search(&ns, ty, work) {
-                    Ok(answer) => {
-                        if answer.status == Status::NxDomain {
-                            break;
-                        }
-                        if answer.canonical_name == ns {
-                            for ip in answer.addresses() {
-                                self.add_server(&mut cut.servers, ip)
+            let Some(server) = cut.servers.pop() else {
+                if let Some((ns, ty)) = cut.external.pop() {
+                    match self.search(&ns, ty, work) {
+                        Ok(answer) => {
+                            if ty == 1 && answer.status != Status::NxDomain {
+                                cut.external.push((ns.clone(), 28));
+                            }
+                            if !answer.followed_alias {
+                                for ip in answer.addresses() {
+                                    self.add_server(&mut cut.servers, ip)
+                                }
+                                if !cut.servers.is_empty() {
+                                    cut.expires = cut.expires.map(|end| end.min(answer.expires));
+                                }
                             }
                         }
+                        Err(e) => {
+                            if ty == 1 {
+                                cut.external.push((ns, 28));
+                            }
+                            last = e
+                        }
                     }
-                    Err(e) => last = e,
+                    continue;
                 }
-                if !cut.servers.is_empty() {
-                    break;
+                if let Some(parent) = parents.pop() {
+                    cut = parent;
+                    continue;
+                }
+                return Err(last);
+            };
+            // Do not repeat the same failed destination under another NS name.
+            if !work.attempts.insert((name.clone(), qtype, server)) {
+                continue;
+            }
+            if !policy::charge(&mut work.remaining) {
+                return Err(ResolveError::Budget);
+            }
+            let deadline = now + self.config.attempt_timeout.min(work.deadline - now);
+            let address = SocketAddr::new(server, self.config.port);
+            let packet = match self.transport.exchange(address, name, qtype, deadline) {
+                Ok(p) => p,
+                Err(e) => {
+                    if e.kind() == std::io::ErrorKind::TimedOut {
+                        last = ResolveError::Timeout
+                    }
+                    continue;
+                }
+            };
+            if Instant::now() >= work.deadline {
+                return Err(ResolveError::Timeout);
+            }
+            let Ok(message) = parse_message(&packet) else {
+                continue;
+            };
+            let Some(step) = self.interpret(&message, name, qtype, &cut.zone) else {
+                continue;
+            };
+            if let Some(end) = cut.expires {
+                self.routes.remember(&cut.zone, server, end)
+            }
+            match step {
+                Step::Done(answer) => return Ok(answer),
+                Step::Alias(target, expires) => {
+                    let mut answer = self.search(&target, qtype, work)?;
+                    answer.expires = answer.expires.min(expires);
+                    answer.followed_alias = true;
+                    return Ok(answer);
+                }
+                Step::Delegate(child) => {
+                    if !cut.servers.is_empty() || !cut.external.is_empty() {
+                        parents.push(cut)
+                    }
+                    cut = *child;
+                    last = ResolveError::NoNameserver;
                 }
             }
         }
     }
-
     fn add_server(&self, servers: &mut Vec<IpAddr>, ip: IpAddr) {
         if servers.len() < MAX_SERVERS
-            && (self.config.allow_private || public(ip))
+            && (self.config.allow_private || policy::public(ip))
             && !servers.contains(&ip)
         {
             servers.push(ip)
@@ -286,7 +333,14 @@ impl<T: Exchange> Resolver<T> {
             lifetime = lifetime.min(policy::ttl(rr.ttl));
         }
         let mut negative = None;
+        let mut has_ns = false;
         for rr in message.authorities().filter(|rr| rr.class == 1) {
+            has_ns |= matches!(rr.data, Rdata::Ns(_));
+            // An alias response may include negative evidence for its target.
+            // Resolve that target independently in its own zone.
+            if alias.is_some() {
+                continue;
+            }
             if let Rdata::Soa(soa) = rr.data {
                 let owner = own(rr.owner);
                 if !policy::within(&owner, zone)
@@ -304,6 +358,8 @@ impl<T: Exchange> Resolver<T> {
             !records.is_empty(),
             alias.is_some() && qtype != 5,
             negative.is_some(),
+            has_ns,
+            header.answers == 0,
         );
         let expires = |seconds: u32| now + Duration::from_secs(u64::from(seconds));
         let status = match action {
@@ -326,18 +382,21 @@ impl<T: Exchange> Resolver<T> {
             status,
             records: records.into_boxed_slice(),
             expires: expires(lifetime),
+            followed_alias: false,
         })))
     }
 
     fn referral(&self, message: &Message<'_>, name: &Name, zone: &Name) -> Option<Delegation> {
         let mut child = None;
         let mut targets = Vec::new();
+        let mut ttl = u32::MAX;
         for rr in message.authorities().filter(|rr| rr.class == 1) {
             let Rdata::Ns(ns) = rr.data else { continue };
             let owner = own(rr.owner);
             if !policy::closer(name, zone, &owner) || child.as_ref().is_some_and(|n| *n != owner) {
                 return None;
             }
+            ttl = ttl.min(policy::ttl(rr.ttl));
             child = Some(owner);
             let target = own(ns);
             if targets.len() < MAX_SERVERS && !targets.contains(&target) {
@@ -349,7 +408,7 @@ impl<T: Exchange> Resolver<T> {
         let external: Vec<_> = targets
             .iter()
             .filter(|ns| !policy::within(ns, &zone))
-            .cloned()
+            .map(|ns| (ns.clone(), 1))
             .collect();
         let mut servers = Vec::new();
         for rr in message.additionals().filter(|rr| rr.class == 1) {
@@ -360,42 +419,21 @@ impl<T: Exchange> Resolver<T> {
             };
             if targets
                 .iter()
-                .any(|ns| policy::within(ns, parent) && matches(rr.owner, ns))
+                .any(|ns| policy::accept_glue(parent, ns, rr.owner))
             {
+                ttl = ttl.min(policy::ttl(rr.ttl));
                 self.add_server(&mut servers, ip)
             }
         }
         if servers.is_empty() && external.is_empty() {
             return None;
         }
+        servers.reverse();
         Some(Delegation {
             zone,
             servers,
             external,
+            expires: Some(Instant::now() + Duration::from_secs(u64::from(ttl))),
         })
-    }
-}
-
-// Apply to learned destinations. Explicitly configured root addresses are trusted.
-fn public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v) => {
-            let [a, b, c, _] = v.octets();
-            !(a == 0
-                || a >= 224
-                || v.is_loopback()
-                || v.is_private()
-                || v.is_link_local()
-                || v.is_documentation()
-                || (a == 100 && (64..128).contains(&b))
-                || (a == 198 && (18..=19).contains(&b))
-                || (a == 192 && b == 0 && c == 0))
-        }
-        IpAddr::V6(v) => {
-            let [a, b, ..] = v.segments();
-            (0x2000..0x4000).contains(&a)
-                && a != 0x2002
-                && !(a == 0x2001 && (b == 0xdb8 || b < 0x200))
-        }
     }
 }

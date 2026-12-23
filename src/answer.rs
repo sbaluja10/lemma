@@ -48,6 +48,7 @@ pub struct Answer {
     pub status: Status,
     pub records: Box<[Value]>,
     pub(crate) expires: Instant,
+    pub(crate) followed_alias: bool,
 }
 
 impl Answer {
@@ -66,19 +67,6 @@ impl Answer {
 
 pub(crate) fn own(name: NameRef<'_>) -> Name {
     Name::from_labels(name.labels()).expect("validated message name")
-}
-
-pub(crate) fn matches(name: NameRef<'_>, expected: &Name) -> bool {
-    let mut labels = expected.labels();
-    for part in name.labels() {
-        if !labels
-            .next()
-            .is_some_and(|other| part.eq_ignore_ascii_case(other))
-        {
-            return false;
-        }
-    }
-    labels.next().is_none()
 }
 
 impl Rdata<'_> {

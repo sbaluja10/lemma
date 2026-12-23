@@ -3,7 +3,7 @@ use crate::{
     parse_header, parse_message, write_message, Header, Name, Question, HEADER_LEN, MAX_NAME_LEN,
 };
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
 pub trait Exchange: Send + Sync {
@@ -49,6 +49,46 @@ pub(crate) fn matches_question(packet: &[u8], id: u16, name: &Name, qtype: u16) 
     Some(header)
 }
 
+pub(crate) enum UdpAction {
+    Ignore,
+    RetryTcp,
+    Validate,
+}
+
+pub(crate) fn udp_action(packet: &[u8], id: u16, name: &Name, qtype: u16) -> UdpAction {
+    match matches_question(packet, id, name, qtype) {
+        None => UdpAction::Ignore,
+        Some(h) if h.flags.truncated => UdpAction::RetryTcp,
+        Some(_) => UdpAction::Validate,
+    }
+}
+
+// Disjoint bits give a full ID and an unbiased IANA dynamic/private port
+// in one random draw, even on hosts with sequential ephemeral allocation.
+pub(crate) fn id_and_port(draw: u32) -> (u16, u16) {
+    (draw as u16, 49152 + (draw >> 18) as u16)
+}
+
+const BIND_ATTEMPTS: usize = 16;
+
+fn bind_query(
+    local: IpAddr,
+    deadline: Instant,
+    mut random: impl FnMut() -> io::Result<u32>,
+) -> io::Result<(UdpSocket, u16)> {
+    let mut attempts = BIND_ATTEMPTS;
+    loop {
+        attempts -= 1;
+        remaining(deadline)?;
+        let (id, port) = id_and_port(random()?);
+        match UdpSocket::bind(SocketAddr::new(local, port)) {
+            Ok(socket) => return Ok((socket, id)),
+            Err(e) if e.kind() == ErrorKind::AddrInUse && attempts > 0 => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 fn remaining(deadline: Instant) -> io::Result<Duration> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
@@ -91,8 +131,14 @@ impl Exchange for DnsTransport {
         qtype: u16,
         deadline: Instant,
     ) -> io::Result<Vec<u8>> {
-        remaining(deadline)?;
-        let id = getrandom::u32().map_err(|e| io::Error::other(e.to_string()))? as u16;
+        let local = if server.is_ipv4() {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+        };
+        let (socket, id) = bind_query(local, deadline, || {
+            getrandom::u32().map_err(|e| io::Error::other(e.to_string()))
+        })?;
         let question = Question {
             name: name.into(),
             qtype,
@@ -109,11 +155,6 @@ impl Exchange for DnsTransport {
             &[],
         )
         .map_err(|e| io::Error::new(ErrorKind::InvalidInput, e))?;
-        let socket = if server.is_ipv4() {
-            UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?
-        } else {
-            UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))?
-        };
         socket.connect(server)?;
         let sent = timed(deadline, |left| {
             socket.set_write_timeout(Some(left))?;
@@ -131,21 +172,24 @@ impl Exchange for DnsTransport {
                 socket.recv(&mut buf)
             })?;
             let packet = &buf[..n];
-            let Some(header) = matches_question(packet, id, name, qtype) else {
-                continue;
-            };
-            if header.flags.truncated {
-                frame[..2].copy_from_slice(&(len as u16).to_be_bytes());
-                let reply = tcp(server, &frame[..2 + len], deadline)?;
-                if !matches_question(&reply, id, name, qtype).is_some_and(|h| !h.flags.truncated) {
-                    return Err(io::Error::new(
-                        ErrorKind::InvalidData,
-                        "unmatched or truncated TCP response",
-                    ));
+            match udp_action(packet, id, name, qtype) {
+                UdpAction::Ignore => continue,
+                UdpAction::Validate => {}
+                UdpAction::RetryTcp => {
+                    frame[..2].copy_from_slice(&(len as u16).to_be_bytes());
+                    let reply = tcp(server, &frame[..2 + len], deadline)?;
+                    if !matches_question(&reply, id, name, qtype)
+                        .is_some_and(|h| !h.flags.truncated)
+                    {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            "unmatched or truncated TCP response",
+                        ));
+                    }
+                    parse_message(&reply).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
+                    remaining(deadline)?;
+                    return Ok(reply);
                 }
-                parse_message(&reply).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
-                remaining(deadline)?;
-                return Ok(reply);
             }
             if parse_message(packet).is_ok() {
                 remaining(deadline)?;
@@ -185,4 +229,39 @@ fn tcp(server: SocketAddr, mut frame: &[u8], deadline: Instant) -> io::Result<Ve
     let mut reply = vec![0; u16::from_be_bytes(prefix) as usize];
     read(&mut reply)?;
     Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collision_redraws_and_exhaustion_returns_addr_in_use() {
+        let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut draw = 0;
+        let (occupied, _) = bind_query(local, deadline, || {
+            draw += 1 << 18;
+            Ok(draw)
+        })
+        .unwrap();
+        let mut calls = 0;
+        let err = bind_query(local, deadline, || {
+            calls += 1;
+            Ok(draw)
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AddrInUse);
+        assert_eq!(calls, BIND_ATTEMPTS);
+
+        let mut next = draw;
+        let (socket, id) = bind_query(local, deadline, || {
+            let current = next;
+            next += (1 << 18) + 1;
+            Ok(current)
+        })
+        .unwrap();
+        assert_ne!(socket.local_addr().unwrap(), occupied.local_addr().unwrap());
+        assert_ne!(id, 0);
+    }
 }

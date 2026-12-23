@@ -44,3 +44,48 @@ fn bounded_admission() {
     );
     assert_eq!(next_flights > flights, flights < capacity);
 }
+
+#[kani::proof]
+fn consistent_publication() {
+    use policy::Scope;
+    let nx: bool = kani::any();
+    let fresh: bool = kani::any();
+    let scope = if kani::any() {
+        Scope::Name
+    } else if kani::any() {
+        Scope::Question
+    } else {
+        Scope::Failure
+    };
+    let (clear, store) = policy::publication(scope, nx, fresh);
+    assert!(!store || fresh);
+    if scope == Scope::Failure {
+        assert!(!clear);
+        assert_eq!(store, fresh && !nx);
+    } else {
+        assert_eq!(store, fresh);
+        assert!(clear || (!nx && scope == Scope::Question));
+    }
+    let capacity: usize = kani::any();
+    let occupied: usize = kani::any();
+    let removed: usize = kani::any();
+    kani::assume(occupied > 0 && occupied <= capacity);
+    kani::assume(removed < occupied);
+    let remaining = occupied - 1 - if clear { removed } else { 0 };
+    assert!(remaining + usize::from(store) <= capacity);
+}
+
+#[kani::proof]
+fn finite_failure_lifetime() {
+    use std::time::Duration;
+    let secs: u64 = kani::any();
+    let nanos: u32 = kani::any();
+    kani::assume(nanos < 1_000_000_000);
+    let ttl = Duration::new(secs, nanos);
+    let bounded = policy::bounded_failure_ttl(ttl);
+    assert_eq!(bounded.is_zero(), ttl.is_zero());
+    assert!(bounded <= Duration::from_secs(300));
+    if ttl <= Duration::from_secs(300) {
+        assert_eq!(bounded, ttl);
+    }
+}

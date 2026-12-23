@@ -2,45 +2,150 @@ use crate::Name;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[path = "cache_policy.rs"]
 mod policy;
-use policy::{admit, lookup, Admission, Decision};
+use policy::{admit, lookup, Admission, Decision, Scope};
 
 type Key = (Name, u16);
-type Answer<V> = (Arc<V>, Instant);
 
-// Waiters keep their own generation alive even if the key is evicted
-// or retried before they wake.
-enum Outcome<V, E> {
-    Answer(Answer<V>),
-    Failed(Arc<E>),
-    Retry,
-}
-
+// One allocation serves the leader, followers and eventual cache entry.
 struct Flight<V, E> {
     done: Condvar,
-    outcome: OnceLock<Outcome<V, E>>,
+    outcome: OnceLock<Option<Outcome<V, E>>>,
+}
+
+struct Outcome<V, E> {
+    result: Result<V, E>,
+    // None is an uncached error shared only with existing followers.
+    expiry: Option<Instant>,
+}
+
+impl<V, E> Flight<V, E> {
+    // Called only after the flight has completed. None signals retry.
+    fn completed(&self) -> Option<&Outcome<V, E>> {
+        self.outcome.get().unwrap().as_ref()
+    }
+}
+
+type Entry<V, E> = Arc<Flight<V, E>>;
+
+enum Bucket<V, E> {
+    Nx(Entry<V, E>),
+    Typed(HashMap<u16, Entry<V, E>>),
+}
+
+impl<V, E> Bucket<V, E> {
+    fn get(&self, ty: u16) -> Option<&Entry<V, E>> {
+        match self {
+            Self::Nx(entry) => Some(entry),
+            Self::Typed(entries) => entries.get(&ty),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Nx(_) => 1,
+            Self::Typed(entries) => entries.len(),
+        }
+    }
 }
 
 struct State<V, E> {
-    ready: HashMap<Key, Answer<V>>,
-    flights: HashMap<Key, Arc<Flight<V, E>>>,
+    ready: HashMap<Name, Bucket<V, E>>,
+    count: usize,
+    flights: HashMap<Key, Entry<V, E>>,
+}
+
+impl<V, E> State<V, E> {
+    fn evict(&mut self, name: &Name, ty: u16) -> Entry<V, E> {
+        self.count -= 1;
+        match self.ready.get_mut(name).unwrap() {
+            Bucket::Nx(entry) => {
+                let victim = entry.clone();
+                self.ready.remove(name);
+                victim
+            }
+            Bucket::Typed(entries) => {
+                let victim = entries.remove(&ty).unwrap();
+                if entries.is_empty() {
+                    self.ready.remove(name);
+                }
+                victim
+            }
+        }
+    }
+
+    fn publish(
+        &mut self,
+        (name, ty): Key,
+        scope: Scope,
+        fresh: bool,
+        flight: &Entry<V, E>,
+        now: Instant,
+    ) -> Option<Bucket<V, E>> {
+        let nx_expiry = match self.ready.get(&name) {
+            Some(Bucket::Nx(entry)) => entry.completed().unwrap().expiry,
+            _ => None,
+        };
+        let nx = nx_expiry.is_some_and(|end| now < end);
+        let (clear, store) = policy::publication(scope, nx, fresh);
+        let retired = if clear || (!nx && nx_expiry.is_some()) {
+            self.ready.remove(&name)
+        } else {
+            None
+        };
+        if let Some(bucket) = &retired {
+            self.count -= bucket.len();
+        }
+        if store {
+            self.count += 1;
+            if scope == Scope::Name {
+                self.ready.insert(name, Bucket::Nx(flight.clone()));
+            } else {
+                let Bucket::Typed(entries) = self
+                    .ready
+                    .entry(name)
+                    .or_insert_with(|| Bucket::Typed(HashMap::new()))
+                else {
+                    unreachable!()
+                };
+                // Only one flight can own this question.
+                let previous = entries.insert(ty, flight.clone());
+                debug_assert!(previous.is_none());
+            }
+        }
+        retired
+    }
 }
 
 pub(crate) struct Cache<V, E> {
     capacity: usize,
+    nx: fn(&V) -> bool,
+    failure_ttl: fn(&E) -> Duration,
     state: Mutex<State<V, E>>,
     space: Condvar,
 }
 
 impl<V: Clone, E: Clone> Cache<V, E> {
+    #[cfg(test)]
     pub(crate) fn new(capacity: usize) -> Self {
+        Self::with_policy(capacity, |_| false, |_| Duration::ZERO)
+    }
+
+    pub(crate) fn with_policy(
+        capacity: usize,
+        nx: fn(&V) -> bool,
+        failure_ttl: fn(&E) -> Duration,
+    ) -> Self {
         Self {
             capacity,
+            nx,
+            failure_ttl,
             state: Mutex::new(State {
                 ready: HashMap::new(),
+                count: 0,
                 flights: HashMap::new(),
             }),
             space: Condvar::new(),
@@ -55,21 +160,22 @@ impl<V: Clone, E: Clone> Cache<V, E> {
         timeout: E,
         resolve: impl FnOnce() -> Result<(V, Instant), E>,
     ) -> Result<V, E> {
-        let key = (name.clone(), qtype);
         let mut state = self.state.lock().unwrap();
-        let (flight, victim) = loop {
-            let cached = state.ready.get(&key);
+        let (key, flight, victim) = loop {
+            let cached = state.ready.get(name).and_then(|bucket| bucket.get(qtype));
             let now = Instant::now();
-            match lookup(now, deadline, cached.map(|(_, end)| *end)) {
+            let expiry = cached.and_then(|entry| entry.completed()?.expiry);
+            match lookup(now, deadline, expiry) {
                 Decision::Timeout => return Err(timeout),
                 Decision::Hit => {
-                    let value = Arc::clone(&cached.unwrap().0);
+                    let entry = cached.unwrap().clone();
                     drop(state);
-                    return Ok((*value).clone());
+                    return entry.completed().unwrap().result.clone();
                 }
                 Decision::Miss => {}
             }
 
+            let key = (name.clone(), qtype);
             if let Some(flight) = state.flights.get(&key).cloned() {
                 while flight.outcome.get().is_none() {
                     let Some(left) = deadline.checked_duration_since(Instant::now()) else {
@@ -82,20 +188,19 @@ impl<V: Clone, E: Clone> Cache<V, E> {
                 if now >= deadline {
                     return Err(timeout);
                 }
-                match flight.outcome.get().unwrap() {
-                    Outcome::Answer((value, end)) if now < *end => return Ok((**value).clone()),
-                    Outcome::Failed(error) => return Err((**error).clone()),
-                    _ => {}
+                if let Some(outcome) = flight.completed() {
+                    if outcome.expiry.is_none_or(|end| now < end) {
+                        return outcome.result.clone();
+                    }
                 }
-                // Expired before wakeup, or the leader panicked/timed out.
                 drop(flight);
                 state = self.state.lock().unwrap();
                 continue;
             }
 
-            let occupied = state.ready.len() + state.flights.len();
+            let occupied = state.count + state.flights.len();
             let victim = if cached.is_some() {
-                state.ready.remove(&key)
+                Some(state.evict(name, qtype))
             } else {
                 match admit(self.capacity, occupied, !state.ready.is_empty()) {
                     Admission::Bypass => {
@@ -117,8 +222,13 @@ impl<V: Clone, E: Clone> Cache<V, E> {
                     }
                     Admission::Insert => None,
                     Admission::Replace => {
-                        let victim = state.ready.keys().next().unwrap().clone();
-                        state.ready.remove(&victim)
+                        let (owner, bucket) = state.ready.iter().next().unwrap();
+                        let ty = match bucket {
+                            Bucket::Nx(_) => qtype,
+                            Bucket::Typed(entries) => *entries.keys().next().unwrap(),
+                        };
+                        let owner = owner.clone();
+                        Some(state.evict(&owner, ty))
                     }
                 }
             };
@@ -127,27 +237,61 @@ impl<V: Clone, E: Clone> Cache<V, E> {
                 outcome: OnceLock::new(),
             });
             state.flights.insert(key.clone(), flight.clone());
-            break (flight, victim);
+            break (key, flight, victim);
         };
         drop(state);
 
-        // Neither resolution nor user-defined Drop/Clone runs under the lock.
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        // Keep callbacks and user-defined Drop/Clone outside the mutex.
+        let resolved = catch_unwind(AssertUnwindSafe(|| {
             drop(victim);
-            resolve()
-                .map(|(v, end)| (Arc::new(v), end))
-                .map_err(Arc::new)
+            match resolve() {
+                Ok((value, end)) => {
+                    let scope = if (self.nx)(&value) {
+                        Scope::Name
+                    } else {
+                        Scope::Question
+                    };
+                    (
+                        scope,
+                        Outcome {
+                            result: Ok(value),
+                            expiry: Some(end),
+                        },
+                    )
+                }
+                Err(error) => {
+                    let ttl = policy::bounded_failure_ttl((self.failure_ttl)(&error));
+                    let expiry = if ttl.is_zero() {
+                        None
+                    } else {
+                        Instant::now().checked_add(ttl)
+                    };
+                    (
+                        Scope::Failure,
+                        Outcome {
+                            result: Err(error),
+                            expiry,
+                        },
+                    )
+                }
+            }
         }));
         let mut state = self.state.lock().unwrap();
         state.flights.remove(&key);
         let now = Instant::now();
-        let outcome = match &result {
-            Ok(Ok(answer)) if lookup(now, deadline, Some(answer.1)) == Decision::Hit => {
-                state.ready.insert(key, answer.clone());
-                Outcome::Answer(answer.clone())
+        let mut retired = None;
+        let mut panic_payload = None;
+        let outcome = match resolved {
+            Ok((scope, outcome)) if now < deadline => {
+                let fresh = outcome.expiry.is_some_and(|end| now < end);
+                retired = state.publish(key, scope, fresh, &flight, now);
+                Some(outcome)
             }
-            Ok(Err(error)) if now < deadline => Outcome::Failed(error.clone()),
-            _ => Outcome::Retry,
+            Err(payload) => {
+                panic_payload = Some(payload);
+                None
+            }
+            Ok(_) => None,
         };
         flight
             .outcome
@@ -156,11 +300,16 @@ impl<V: Clone, E: Clone> Cache<V, E> {
         drop(state);
         flight.done.notify_all();
         self.space.notify_all();
+        drop(retired);
 
-        match result {
-            Err(panic) => resume_unwind(panic),
-            Ok(_) if now >= deadline => Err(timeout),
-            Ok(answer) => answer.map(|(v, _)| (*v).clone()).map_err(|e| (*e).clone()),
+        match flight.completed() {
+            Some(outcome) => outcome.result.clone(),
+            None => {
+                if let Some(panic) = panic_payload {
+                    resume_unwind(panic);
+                }
+                Err(timeout)
+            }
         }
     }
 }
@@ -170,7 +319,6 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::thread;
-    use std::time::Duration;
 
     type TestCache = Cache<u16, &'static str>;
 
@@ -191,7 +339,7 @@ mod tests {
         assert_eq!(get(&lower, 1, 3, later()), Ok(2));
         assert_eq!(get(&lower, 28, 4, later()), Ok(4));
         assert_eq!(get(&Name::ROOT, 1, 5, later()), Ok(5));
-        assert_eq!(cache.state.lock().unwrap().ready.len(), 2);
+        assert_eq!(cache.state.lock().unwrap().count, 2);
         assert_eq!(
             cache.get_or_resolve(&Name::ROOT, 1, Instant::now(), "late", || panic!()),
             Err("late")
@@ -349,5 +497,111 @@ mod tests {
             cache.get_or_resolve(&Name::ROOT, 1, later(), "timeout", || Ok((2, later()))),
             Ok(2)
         );
+    }
+
+    fn configured(capacity: usize) -> TestCache {
+        TestCache::with_policy(
+            capacity,
+            |v| *v == 0,
+            |e| match *e {
+                "failed" => Duration::from_secs(1),
+                "short" => Duration::from_millis(10),
+                _ => Duration::ZERO,
+            },
+        )
+    }
+
+    #[test]
+    fn nx_replaces_all_types_and_failures_until_expiry() {
+        let cache = configured(4);
+        let name = Name::from_ascii("EXAMPLE").unwrap();
+        let lower = Name::from_ascii("example.").unwrap();
+        let get =
+            |ty, value| cache.get_or_resolve(&name, ty, later(), "late", || Ok((value, later())));
+        assert_eq!(get(1, 1), Ok(1));
+        assert_eq!(get(28, 2), Ok(2));
+        assert_eq!(
+            cache.get_or_resolve(&name, 2, later(), "late", || Err("failed")),
+            Err("failed")
+        );
+        assert_eq!(
+            cache.get_or_resolve(&name, 15, later(), "late", || Ok((
+                0,
+                Instant::now() + Duration::from_millis(50)
+            ))),
+            Ok(0)
+        );
+        assert_eq!(cache.state.lock().unwrap().count, 1);
+        for ty in [1, 2, 28, 16] {
+            assert_eq!(
+                cache.get_or_resolve(&lower, ty, later(), "late", || panic!()),
+                Ok(0)
+            );
+        }
+        thread::sleep(Duration::from_millis(55));
+        assert_eq!(get(1, 3), Ok(3));
+        assert_eq!(get(28, 4), Ok(4));
+        assert_eq!(get(2, 5), Ok(5));
+    }
+
+    #[test]
+    fn failure_policy_and_shared_capacity() {
+        let cache = configured(2);
+        let get = |ty, result| cache.get_or_resolve(&Name::ROOT, ty, later(), "late", || result);
+        assert_eq!(get(1, Err("timeout")), Err("timeout"));
+        assert_eq!(get(1, Err("short")), Err("short"));
+        assert_eq!(get(1, Ok((2, later()))), Err("short"));
+        thread::sleep(Duration::from_millis(15));
+        assert_eq!(get(1, Ok((2, later()))), Ok(2));
+        assert_eq!(get(28, Err("failed")), Err("failed"));
+        assert_eq!(get(28, Ok((3, later()))), Err("failed"));
+        assert_eq!(
+            cache.get_or_resolve(&Name::ROOT, 2, later(), "late", || {
+                let state = cache.state.lock().unwrap();
+                assert_eq!((state.count, state.flights.len()), (1, 1));
+                Err("failed")
+            }),
+            Err("failed")
+        );
+        assert_eq!(cache.state.lock().unwrap().count, 2);
+    }
+
+    #[test]
+    fn overlapping_questions_publish_in_completion_order() {
+        for result in [Ok(1), Err("failed")] {
+            let cache = configured(2);
+            // Deterministically complete the other flight before this one.
+            let first = cache.get_or_resolve(&Name::ROOT, 1, later(), "late", || {
+                assert_eq!(
+                    cache.get_or_resolve(&Name::ROOT, 28, later(), "late", || Ok((0, later()))),
+                    Ok(0)
+                );
+                result.map(|v| (v, later()))
+            });
+            assert_eq!(first, result);
+            assert_eq!(
+                cache.get_or_resolve(&Name::ROOT, 1, later(), "late", || panic!()),
+                Ok(result.unwrap_or(0))
+            );
+            assert_eq!(
+                cache.get_or_resolve(&Name::ROOT, 28, later(), "late", || Ok((2, later()))),
+                Ok(if result.is_ok() { 2 } else { 0 })
+            );
+        }
+    }
+
+    #[test]
+    fn panicking_policy_releases_slot() {
+        let cache = TestCache::with_policy(
+            1,
+            |v| {
+                assert_ne!(*v, 0);
+                false
+            },
+            |_| Duration::ZERO,
+        );
+        let get = |v| cache.get_or_resolve(&Name::ROOT, 1, later(), "late", || Ok((v, later())));
+        assert!(catch_unwind(|| get(0)).is_err());
+        assert_eq!(get(1), Ok(1));
     }
 }

@@ -30,17 +30,22 @@ fn authority_and_error_rules() {
     let rr = kani::any();
     let alias = kani::any();
     let soa = kani::any();
-    let choice = policy::decide(code, aa, rr, alias, soa);
+    let ns = kani::any();
+    let empty = kani::any();
+    let choice = policy::decide(code, aa, rr, alias, soa, ns, empty);
     assert_eq!(choice == Answer, aa && code == 0 && rr && !alias);
     assert_eq!(
         choice == Alias,
         aa && (code == 0 || code == 3) && !rr && alias
     );
     assert_eq!(choice == NameError, aa && code == 3 && !rr && !alias);
-    assert_eq!(choice == NoData, aa && code == 0 && !rr && !alias && soa);
+    assert_eq!(
+        choice == NoData,
+        aa && code == 0 && !rr && !alias && (soa || (empty && !ns))
+    );
     assert_eq!(
         choice == Referral,
-        !aa && code == 0 && !rr && !alias && !soa
+        !aa && code == 0 && !rr && !alias && !soa && ns
     );
     if code != 0 && code != 3 {
         assert_eq!(choice, Retry);
@@ -71,4 +76,43 @@ fn suffix_inside_binary_label_is_not_a_zone() {
     let zone = Name::from_labels([[byte].as_slice()]).unwrap();
     assert!(!policy::within(&host, &zone));
     assert!(policy::within(&host, &Name::ROOT));
+}
+
+#[kani::proof]
+fn learned_ipv4_excludes_special_ranges() {
+    let octets: [u8; 4] = kani::any();
+    let [a, b, c, _] = octets;
+    let allowed = policy::public(std::net::IpAddr::from(octets));
+    let special = matches!(a, 0 | 10 | 127 | 224..=255)
+        || matches!(
+            (a, b),
+            (100, 64..=127) | (169, 254) | (172, 16..=31) | (192, 168) | (198, 18..=19)
+        )
+        || matches!((a, b, c), (192, 0, 0 | 2) | (198, 51, 100) | (203, 0, 113));
+    assert_eq!(allowed, !special);
+}
+
+#[kani::proof]
+fn learned_ipv6_is_global_unicast_only() {
+    let ip: [u8; 16] = kani::any();
+    let allowed = policy::public(std::net::IpAddr::from(ip));
+    if allowed {
+        assert_eq!(ip[0] >> 5, 1);
+        assert!(!matches!((ip[0], ip[1]), (32, 2)));
+        assert_ne!((ip[0], ip[1], ip[2], ip[3]), (32, 1, 13, 184));
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn exact_glue_for_a_sibling() {
+    let [a, b, c, d, e]: [u8; 5] = kani::any();
+    let parent = Name::from_labels([[a].as_slice()]).unwrap();
+    let target = Name::from_labels([[b].as_slice(), [c].as_slice()]).unwrap();
+    let owner = Name::from_labels([[d].as_slice(), [e].as_slice()]).unwrap();
+    let eq = |x: u8, y: u8| x.to_ascii_uppercase() == y.to_ascii_uppercase();
+    assert_eq!(
+        policy::accept_glue(&parent, &target, (&owner).into()),
+        eq(a, c) && eq(b, d) && eq(c, e)
+    );
 }

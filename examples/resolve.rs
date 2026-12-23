@@ -25,7 +25,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let resolver = Resolver::default();
     let result = resolver.resolve(&name, qtype)?;
     println!(
-        "{:?} ({}s remaining)",
+        "{} {:?} ({}s remaining)",
+        absolute(&result.canonical_name),
         result.status,
         result.remaining().as_secs()
     );
@@ -33,8 +34,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match rr {
             Value::A(ip) => println!("{ip}"),
             Value::Aaaa(ip) => println!("{ip}"),
-            data => println!("{data:?}"),
+            Value::Ns(n) | Value::Cname(n) | Value::Ptr(n) => println!("{}", absolute(n)),
+            Value::Mx {
+                preference,
+                exchange,
+            } => println!("{preference} {}", absolute(exchange)),
+            Value::Soa(s) => println!(
+                "{} {} {} {} {} {} {}",
+                absolute(&s.mname),
+                absolute(&s.rname),
+                s.serial,
+                s.refresh,
+                s.retry,
+                s.expire,
+                s.minimum
+            ),
+            Value::Txt(bytes) => {
+                let mut rest = bytes.as_ref();
+                while let Some((&n, tail)) = rest.split_first() {
+                    let (text, next) = tail.split_at(usize::from(n));
+                    print!("{:?} ", String::from_utf8_lossy(text));
+                    rest = next;
+                }
+                println!();
+            }
+            Value::Unknown { kind, bytes } => println!("TYPE{kind} {bytes:02x?}"),
         }
     }
     Ok(())
+}
+
+// Escape binary octets and embedded dots before writing to the terminal.
+fn absolute(name: &Name) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for label in name.labels() {
+        for &byte in label {
+            match byte {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' => out.push(char::from(byte)),
+                _ => write!(out, "\\{byte:03}").unwrap(),
+            }
+        }
+        out.push('.');
+    }
+    if out.is_empty() {
+        out.push('.')
+    }
+    out
 }

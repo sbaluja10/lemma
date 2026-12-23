@@ -255,3 +255,170 @@ fn ignores_untrusted_answers_and_nonprogress() {
     );
     assert_eq!(history.lock().unwrap().len(), 2);
 }
+
+#[test]
+fn remembers_proven_routes_but_recovers_from_a_stale_hint() {
+    let (resolver, history) = setup(
+        |server, q, ty| {
+            if server == IpAddr::from(ROOT) {
+                let ip = if *q == name("third.test") {
+                    CHILD
+                } else {
+                    PARENT
+                };
+                referral(q, ty, "test", "ns.test", &ip)
+            } else if server == IpAddr::from(PARENT) && *q == name("third.test") {
+                reply(q, ty, false, 2, &[], &[], &[])
+            } else {
+                address(q, &CHILD)
+            }
+        },
+        8,
+    );
+    for q in ["first.test", "second.TEST", "third.test", "fourth.test"] {
+        resolver.resolve(&name(q), 1).unwrap();
+    }
+    let path: Vec<_> = history.lock().unwrap().iter().map(|s| s.0).collect();
+    assert_eq!(
+        path,
+        [ROOT, PARENT, PARENT, PARENT, ROOT, CHILD, CHILD].map(IpAddr::from)
+    );
+}
+
+#[test]
+fn fallback_to_second_parent_after_dead_glue() {
+    let history = History::default();
+    let transport = Network {
+        history: history.clone(),
+        respond: |server: IpAddr, q: &Name, ty: u16| {
+            if server == IpAddr::from(ROOT) {
+                referral(q, ty, "test", "ns.test", &PARENT)
+            } else if server == IpAddr::from(PARENT) {
+                reply(q, ty, false, 2, &[], &[], &[])
+            } else if server == IpAddr::from(OTHER) {
+                referral(q, ty, "test", "ns.test", &CHILD)
+            } else {
+                address(q, &CHILD)
+            }
+        },
+    };
+    let resolver = Resolver::new(
+        Config {
+            roots: vec![ROOT.into(), OTHER.into()],
+            allow_private: true,
+            ..Config::default()
+        },
+        transport,
+    );
+    resolver.resolve(&name("host.test"), 1).unwrap();
+    let path: Vec<_> = history.lock().unwrap().iter().map(|s| s.0).collect();
+    assert_eq!(path, [ROOT, PARENT, OTHER, CHILD].map(IpAddr::from));
+}
+
+#[test]
+fn external_ns_uses_ipv6_after_failed_ipv4() {
+    let v6 = [0x20, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    let (resolver, history) = setup(
+        |server, q, ty| {
+            if server == IpAddr::from(ROOT) && *q == name("ns.other") {
+                if ty == 1 {
+                    address(q, &OTHER)
+                } else {
+                    reply(q, ty, true, 0, &[rr(q, Rdata::Aaaa(&v6))], &[], &[])
+                }
+            } else if server == IpAddr::from(ROOT) {
+                referral(q, ty, "test", "ns.test", &PARENT)
+            } else if server == IpAddr::from(PARENT) {
+                referral(q, ty, "sub.test", "ns.other", &CHILD)
+            } else if server == IpAddr::from(OTHER) {
+                reply(q, ty, false, 2, &[], &[], &[])
+            } else {
+                assert_eq!(server, IpAddr::from(v6));
+                address(q, &CHILD)
+            }
+        },
+        10,
+    );
+    resolver.resolve(&name("host.sub.test"), 1).unwrap();
+    let path: Vec<_> = history.lock().unwrap().iter().map(|s| s.0).collect();
+    assert_eq!(
+        path,
+        [
+            ROOT.into(),
+            PARENT.into(),
+            ROOT.into(),
+            OTHER.into(),
+            ROOT.into(),
+            IpAddr::from(v6)
+        ]
+    );
+}
+
+#[test]
+fn direct_nxdomain_is_name_wide_but_alias_negatives_are_typed() {
+    let (resolver, history) = setup(
+        |_, q, ty| {
+            let target = name("missing.other");
+            let root = (&Name::ROOT).into();
+            let soa = Soa {
+                mname: root,
+                rname: root,
+                serial: 1,
+                refresh: 60,
+                retry: 60,
+                expire: 600,
+                minimum: 9,
+            };
+            let zone = name("other");
+            let authority = rr(&zone, Rdata::Soa(soa));
+            if *q == target {
+                reply(q, ty, true, 3, &[], &[authority], &[])
+            } else {
+                reply(
+                    q,
+                    ty,
+                    true,
+                    3,
+                    &[rr(q, Rdata::Cname((&target).into()))],
+                    &[authority],
+                    &[],
+                )
+            }
+        },
+        5,
+    );
+    for ty in [1, 28] {
+        assert_eq!(
+            resolver.resolve(&name("alias.test"), ty).unwrap().status,
+            Status::NxDomain
+        );
+    }
+    assert_eq!(history.lock().unwrap().len(), 4);
+    for ty in [1, 28] {
+        assert_eq!(
+            resolver.resolve(&name("missing.other"), ty).unwrap().status,
+            Status::NxDomain
+        );
+    }
+    assert_eq!(history.lock().unwrap().len(), 5);
+}
+
+#[test]
+fn no_evidence_nodata_is_not_cached_and_failure_is_suppressed() {
+    let (resolver, history) = setup(|_, q, ty| reply(q, ty, true, 0, &[], &[], &[]), 3);
+    for _ in 0..2 {
+        assert_eq!(
+            resolver.resolve(&name("empty.test"), 1).unwrap().status,
+            Status::NoData
+        );
+    }
+    assert_eq!(history.lock().unwrap().len(), 2);
+    let (resolver, history) = setup(|_, q, ty| reply(q, ty, false, 2, &[], &[], &[]), 3);
+    for _ in 0..2 {
+        assert_eq!(
+            resolver.resolve(&name("failed.test"), 1).unwrap_err(),
+            ResolveError::NoNameserver
+        );
+    }
+    assert_eq!(history.lock().unwrap().len(), 1);
+}

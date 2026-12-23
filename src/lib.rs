@@ -120,6 +120,8 @@ mod resolver;
 #[cfg(not(kani))]
 mod roots;
 #[cfg(not(kani))]
+mod routes;
+#[cfg(not(kani))]
 pub mod transport;
 #[cfg(not(kani))]
 pub use answer::{Answer, Status, Value, ZoneInfo};
