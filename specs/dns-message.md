@@ -70,3 +70,26 @@ lengths 4 and 16 respectively succeed for IPv4 and IPv6, preserving each
 address byte. This proof excludes the enclosing record and compression
 path. The [IPv4 benchmark fixture](../benchmarks/benches/messages.rs)
 checks a compressed response against two independent decoders.
+
+### Record and compression proofs
+
+The following Kani checks use specific packet layouts. Each symbolic field
+ranges over every value of its type unless a narrower range is listed.
+
+| Requirement | Harness | Property and scope |
+| --- | --- | --- |
+| MSG-001, MSG-004 | [address_answer](../proofs/records.rs) | A complete response with one root-owned IN A record and four available data bytes parses exactly when RDLENGTH is 4. The answer iterator preserves the TTL and all address bytes. |
+| MSG-004 | [txt_partitions](../proofs/records.rs) | For every payload of 0–3 bytes, TXT validation agrees with an independent enumeration of valid string partitions. |
+| MSG-002 | [only_previous_boundaries](../proofs/compression.rs) | For every 14-bit target after a one-byte label and root, only the length and root offsets work. The label payload is arbitrary. |
+| MSG-002 | [nested_replay_matches_validation](../proofs/compression.rs) | For a pointer to a compressed two-label name, validation and replay consume two bytes and return the same two arbitrary one-byte labels. The layout crosses a 64-bit boundary in the pointer map. |
+| MSG-001, MSG-002 | [cname_respects_encoded_length](../proofs/compression.rs) | A CNAME pointing to its root owner succeeds exactly at RDLENGTH 2 for every declared length and following byte. The cursor stops before that byte. |
+| MSG-005 | [opaque_record_is_not_interpreted_as_a_name](../proofs/compression.rs) | The record reader preserves type, class and 0–4 arbitrary bytes for types 29–65535, consuming only the declared data. |
+| MSG-002 | [owner_compression_is_byte_exact](../proofs/encoding.rs) | For every pair of single-octet labels, a matching owner becomes a pointer to the question. A different owner remains literal. The IPv4 payload is preserved. |
+| MSG-001, MSG-005 | [section_counts_and_opaque_bytes](../proofs/encoding.rs) | For arbitrary input counts, a fixed layout with one answer, one authority and one additional record writes counts 0/1/1/1, clears Z and preserves the opaque answer's TTL and three payload bytes. |
+| MSG-001, MSG-004 | [short_output_never_succeeds](../proofs/encoding.rs) | A root-owned AAAA record needs 39 bytes with its header. For capacities 0–40 the writer rejects every short buffer, preserves the address on success and leaves the next byte unchanged. |
+
+The cursor harnesses include the production reader source in a private
+module to check intermediate offsets. The writer harnesses compare bytes
+against explicit layouts independently of the reader. These bounds leave
+arbitrary pointer chains, larger section combinations and unrestricted
+message round trips open.
