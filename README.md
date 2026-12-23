@@ -1,4 +1,4 @@
-# DNS in Rust
+# Lemma
 
 Building a DNS resolver one small step at a time while learning Rust, DNS and formal verification.
 
