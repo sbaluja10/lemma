@@ -114,9 +114,13 @@ impl Writer<'_> {
             Soa(soa) => {
                 self.name(soa.mname)?;
                 self.name(soa.rname)?;
-                for value in [soa.serial, soa.refresh, soa.retry, soa.expire, soa.minimum] {
-                    self.put(&value.to_be_bytes())?;
-                }
+                // RFC 1035 §3.3.13. Fixed fields keep the proof bound independent
+                // of the number of SOA words.
+                self.put(&soa.serial.to_be_bytes())?;
+                self.put(&soa.refresh.to_be_bytes())?;
+                self.put(&soa.retry.to_be_bytes())?;
+                self.put(&soa.expire.to_be_bytes())?;
+                self.put(&soa.minimum.to_be_bytes())?;
             }
             Minfo {
                 responsible,

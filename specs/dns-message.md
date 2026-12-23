@@ -93,3 +93,28 @@ module to check intermediate offsets. The writer harnesses compare bytes
 against explicit layouts independently of the reader. These bounds leave
 arbitrary pointer chains, larger section combinations and unrestricted
 message round trips open.
+
+### Mail exchange, start of authority and suffix selection
+
+The [record reader](../proofs/rdata.rs) and [record writer](../proofs/rdata_writer.rs)
+harnesses check the two directions independently against RFC 1035 §§3.3.9,
+3.3.13 and 4.1.3 (MSG-001, MSG-002 and MSG-004). The owner at offset 12
+has one arbitrary one-octet label. The reader varies all 65,536 RDLENGTH
+values and the byte after the record. Success requires the exact encoded
+length and leaves the cursor immediately before that byte.
+
+- **MX** — `compressed_mx` and `mx_wire_order` check every 16-bit preference
+  in network order followed by an exchange pointer to the owner. The
+  resulting RDATA is four bytes.
+- **SOA** — `compressed_soa` and `soa_wire_order` check MNAME pointing to the
+  owner, a literal root RNAME and five independent 32-bit fields in order
+  (serial, refresh, retry, expire, minimum). The resulting RDATA is 23 bytes.
+
+[longest_exact_suffix](../proofs/suffix.rs) checks the writer's compression
+policy (MSG-002, RFC 1035 §4.1.4). With a literal name at offset 12, both
+names consist of two arbitrary one-octet labels. Across all four input
+octets the writer must emit a pointer to 12 for equal names, a literal
+prefix and pointer to 14 for a shared final label alone, or a fully
+literal name if the final labels differ. The comparison preserves case.
+Choosing the longest match is Lemma's policy. The RFC permits compression
+without requiring that choice. These checks leave other label layouts open.
