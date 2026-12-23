@@ -84,3 +84,22 @@ Running a public recursive service requires additional protections.
 [Scripted hierarchies](../tests/recursive.rs) exercise exchanges across
 multiple servers, including RES-02 sibling glue and outside-zone targets.
 They do not prove the full traversal or arbitrary response safety.
+
+### Retaining records
+
+An answer must remain usable after its DNS packet is dropped. Preserve the
+record type and value, including the spelling of name labels, when moving
+from borrowed wire data to owned values. See [RFC 1035 §3.3](https://www.rfc-editor.org/rfc/rfc1035#section-3.3)
+and [RFC 3597 §4](https://www.rfc-editor.org/rfc/rfc3597#section-4).
+
+The [answer harnesses](../proofs/answer.rs) check the conversion used in
+RES-03 for all IPv4 and IPv6 octets, raw TXT and opaque payloads up to eight
+bytes, and arbitrary MX preferences and SOA numeric fields. NS, CNAME, PTR
+and MX names have one two-byte label. Each SOA name has one one-byte label.
+These checks start with constructed RDATA. Packet validation, decompression,
+choice of records and cache lifetimes are separate concerns.
+
+The loopback test in [recursive.rs](../tests/recursive.rs) follows a root
+referral, retries a truncated UDP answer over TCP and checks that a second
+lookup with different capitalization shares the first result. Logical
+server addresses map to local ephemeral ports. No public DNS is required.

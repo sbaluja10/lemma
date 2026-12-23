@@ -422,3 +422,96 @@ fn no_evidence_nodata_is_not_cached_and_failure_is_suppressed() {
     }
     assert_eq!(history.lock().unwrap().len(), 1);
 }
+
+// Keep the DNS transport real while routing both logical servers to ephemeral
+// loopback ports. No privileged port, external traffic or address aliases.
+#[test]
+fn delegation_then_truncated_udp_then_tcp_then_cache_hit() {
+    use lemma::transport::DnsTransport;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, UdpSocket};
+    use std::thread;
+
+    struct Loopback(SocketAddr, SocketAddr);
+    impl Exchange for Loopback {
+        fn exchange(
+            &self,
+            server: SocketAddr,
+            q: &Name,
+            ty: u16,
+            deadline: Instant,
+        ) -> io::Result<Vec<u8>> {
+            let endpoint = if server.ip() == IpAddr::from(ROOT) {
+                self.0
+            } else {
+                assert_eq!(server.ip(), IpAddr::from(CHILD));
+                self.1
+            };
+            DnsTransport.exchange(endpoint, q, ty, deadline)
+        }
+    }
+
+    let limit = Duration::from_secs(3);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let child = UdpSocket::bind(listener.local_addr().unwrap()).unwrap();
+    let root = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let transport = Loopback(root.local_addr().unwrap(), child.local_addr().unwrap());
+    let config = Config {
+        roots: vec![ROOT.into()],
+        allow_private: true,
+        attempt_timeout: limit,
+        timeout: limit,
+        max_exchanges: 2,
+        ..Config::default()
+    };
+    let resolver = Resolver::new(config, transport);
+    let client = thread::spawn(move || {
+        let first = resolver.resolve(&name("www.example"), 1).unwrap();
+        assert_eq!(first.addresses().collect::<Vec<_>>(), [IpAddr::from(OTHER)]);
+        let second = resolver.resolve(&name("WWW.Example"), 1).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+    });
+
+    let receive = |socket: &UdpSocket| {
+        socket.set_read_timeout(Some(limit)).unwrap();
+        let mut buf = [0; 512];
+        let (n, peer) = socket.recv_from(&mut buf).unwrap();
+        assert_eq!(
+            &buf[2..n],
+            b"\0\0\0\x01\0\0\0\0\0\0\x03www\x07example\0\0\x01\0\x01"
+        );
+        (buf[..n].to_vec(), peer)
+    };
+    let host = name("www.example");
+    let (query, peer) = receive(&root);
+    let mut cut = referral(&host, 1, "example", "ns.example", &CHILD);
+    cut[..2].copy_from_slice(&query[..2]);
+    root.send_to(&cut, peer).unwrap();
+
+    let (query, peer) = receive(&child);
+    let mut truncated = query.clone();
+    truncated[2] = 0x82;
+    child.send_to(&truncated, peer).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (mut stream, _) = loop {
+        match listener.accept() {
+            Ok(pair) => break pair,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && !client.is_finished() => {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(e) => panic!("missing TCP retry: {e}"),
+        }
+    };
+    stream.set_read_timeout(Some(limit)).unwrap();
+    let mut frame = vec![0; query.len() + 2];
+    stream.read_exact(&mut frame).unwrap();
+    assert_eq!(&frame[..2], (query.len() as u16).to_be_bytes());
+    assert_eq!(&frame[2..], query);
+    let mut answer = address(&host, &OTHER);
+    answer[..2].copy_from_slice(&query[..2]);
+    stream
+        .write_all(&(answer.len() as u16).to_be_bytes())
+        .unwrap();
+    stream.write_all(&answer).unwrap();
+    client.join().unwrap();
+}
