@@ -7,6 +7,7 @@ publish = false
 [dev-dependencies]
 lemma = { path = ".." }
 divan = "0.1.21"
+once_cell = { version = "1", features = ["std"] }
 dns-parser = "0.8.0"
 domain = "0.13.1"
 hickory-proto = "0.26.4"
@@ -21,4 +22,17 @@ harness = false
 
 [[bench]]
 name = "messages"
+harness = false
+
+[dev-dependencies.hickory-resolver]
+version = "=0.26.4"
+default-features = false
+features = ["tokio", "recursor"]
+
+[dev-dependencies.tokio]
+version = "1"
+features = ["rt", "time", "net"]
+
+[[bench]]
+name = "recursion"
 harness = false

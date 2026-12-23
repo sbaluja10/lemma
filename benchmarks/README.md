@@ -174,3 +174,45 @@ record using a lazy iterator. Lemma validates the entire packet before
 reading the answer view. Hickory builds an owned message. Divan's allocation
 profiler adds overhead to allocations. This is one cached packet, with no
 network traffic or recursion.
+
+## Recursive resolution
+
+From this directory run `cargo bench --locked --bench recursion`. The
+[workload](benches/recursion.rs) starts two UDP servers on ephemeral IPv4
+loopback ports, one root and one delegated authority. Both recursors use
+their own real UDP implementations. Test adapters map the two logical
+server addresses to the same two local sockets and reject other destinations.
+No public DNS queries, privileged ports or OS cache are involved.
+
+[Apple M4 measurements](apple-m4-recursion.csv), Rust 1.100.1, release
+bench profile. Each cell is the median of seven round medians after one
+warm-up round. Order alternates. The CSV also includes per-round p95 and
+server-observed datagram counts. Each lookup must return the expected
+single IPv4 answer. All timed calls are sequential.
+
+| Workload | Lemma | Hickory Recursor 0.26.4 | Requests per lookup (Lemma / Hickory) |
+| --- | ---: | ---: | ---: |
+| Cold, fresh resolver per name | 97.42 µs | 219.54 µs | 2 / 3 |
+| Different names under a primed delegation | 48.29 µs | 151.08 µs | 1 / 2 |
+| Same name, cached | 83 ns | 291 ns | 0 / 0 |
+
+One round uses 128 cold lookups, 256 distinct same-zone names and 8192
+hits. Exclude resolver construction, input preparation and one priming call
+per group. Include resolution and address extraction. A current-thread Tokio
+runtime drives Hickory. Lemma blocks on the calling thread. Both run with
+their library defaults except the local routing, allow lists and root hints.
+Hickory and Lemma perform different work, including query minimisation.
+These numbers measure the observed defaults for a small unsigned hierarchy.
+They cannot predict Internet latency, concurrent throughput, DNSSEC costs
+or relative speed on other platforms. Nanosecond results include clock
+overhead and quantization. Timing varied across rounds.
+
+The [earlier run](apple-m4-recursion-baseline.csv) used the same benchmark
+against Lemma 08f88bb. Lemma used two network exchanges for each new name
+in a previously visited zone. Reusing a validated route removes one.
+There were concurrent changes to transport and answer caching, so elapsed
+time differences cannot be assigned to one change.
+
+A [second invocation](apple-m4-recursion-repeat.csv) gave 106.04 µs vs
+223.54 µs cold, 51.83 µs vs 150.13 µs for a new name in a primed zone,
+and 83 ns vs 250 ns cached (Lemma first throughout).
