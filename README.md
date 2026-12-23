@@ -16,6 +16,18 @@ The current implementation still returns `None` for short inputs and
 The parser does not inspect the rest of the message. A successful parse does
 not guarantee that the declared questions or records are present.
 
-## Tests
+## Verification-first development
 
-Run `cargo test` from the repository root.
+Lemma prioritises formal verification over unit and integration testing.
+For every property we can prove, we use a machine-checked proof and omit
+unit and integration tests that duplicate it. We keep tests for behaviour
+outside the scope or assumptions of our proofs.
+
+The [Opcode proof](proofs/opcode.rs) checks every possible byte input against
+[HDR-P07–P09](specs/dns-header.md#acceptance-criteria). It verifies that the
+constructor preserves values from 0 through 15 and rejects all larger bytes.
+
+Run these checks from the repository root.
+
+- `kani proofs/opcode.rs` runs the proof with [Kani](https://model-checking.github.io/kani/).
+- `cargo test` runs the remaining header parser tests.

@@ -19,22 +19,3 @@ impl Opcode {
         self.0
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preserves_all_four_bit_values() {
-        for value in 0..=15 {
-            assert_eq!(Opcode::new(value).unwrap().value(), value);
-        }
-    }
-
-    #[test]
-    fn rejects_every_larger_byte() {
-        for value in 16..=u8::MAX {
-            assert_eq!(Opcode::new(value), Err(InvalidOpcode(value)));
-        }
-    }
-}
