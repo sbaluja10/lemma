@@ -1,12 +1,16 @@
 mod base_rcode;
 mod flags;
+mod message;
 mod name;
 mod opcode;
+mod writer;
 
 pub use base_rcode::{BaseRcode, InvalidBaseRcode};
 pub use flags::{Flags, HeaderDiagnostic};
+pub use message::{parse_message, Message, MessageError, NameRef, Question, Rdata, Record, Soa};
 pub use name::{parse_name, Name, NameError, MAX_LABEL_LEN, MAX_NAME_LEN};
 pub use opcode::{InvalidOpcode, Opcode};
+pub use writer::write_message;
 
 /// Size of the fixed header in octets (RFC 1035 §4.1.1).
 pub const HEADER_LEN: usize = 12;

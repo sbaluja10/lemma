@@ -1,0 +1,72 @@
+# DNS message codec
+
+## Wire requirements
+
+- MSG-001 — RFC 1035 §§2.3.2 and 4.1.1–4.1.3. Read network-order fields,
+  then exactly QDCOUNT questions and ANCOUNT, NSCOUNT and ARCOUNT records
+  in that order. A question has a name and two 16-bit values. A record has
+  an owner, type, class, TTL, RDLENGTH and exactly that many RDATA octets.
+- MSG-002 — RFC 1035 §4.1.4. A compressed field consumes its encoded length.
+  Pointers are relative to the header. Expanded names obey the
+  [name limits](dns-names.md). A pointer may leave RDATA for an earlier name.
+- MSG-003 — RFC 9619 §3. Reject QUERY with QDCOUNT above one. Allow zero.
+  Generating a FORMERR reply belongs to the network service.
+- MSG-004 — RFC 1035 §§3.3, 3.4.1 and RFC 3596 §2.2. Decode IN A and
+  AAAA at exactly 4 and 16 octets. Interpret name-bearing RFC 1035 data
+  and TXT strings within their declared bounds.
+- MSG-005 — RFC 3597 §§3–4. Preserve unknown data byte for byte. Never
+  infer pointers from opaque bytes. Compress only eligible name fields.
+
+## API decisions
+
+Borrow the packet for names and variable-length data. Validate before
+exposing sections. Use a caller buffer for output. Derive counts and lengths
+from actual entries. Reject trailing bytes and require an unframed DNS packet.
+Keep TTL bits intact for inspection. Cache policy must treat a TTL with the
+high bit set as zero (RFC 2181 §8), except where the field has other semantics.
+
+The validation pass records four section positions (the first is always
+12) and uses a temporary 2 KiB bitset for the 14-bit pointer space. A
+pointer must target a previously visited name token. Every jump reduces
+the available prefix. The pass checks expanded lengths even when callers
+never inspect the labels. Iterators read fields again from the immutable
+packet, skipping already validated suffixes until labels are requested.
+No section array or expanded name is allocated. Repeated traversal of long
+pointer chains still costs CPU time.
+
+The writer replaces the supplied counts, clears Z, encodes each record,
+and fills in its actual RDLENGTH. Only the first literal name is used as a
+compression dictionary. It chooses the longest non-root suffix matching
+exact bytes at a label boundary. This keeps state bounded and preserves case.
+A failed write can leave a partial packet. Discard it. For byte-exact
+forwarding use `Message::as_wire()` instead of re-encoding.
+
+### Scope
+
+The codec targets ordinary DNS queries and responses. It interprets A and
+AAAA for IN, NS, CNAME, PTR, SOA, MX, TXT and the RFC 1035 mailbox name
+formats. Other RDATA is opaque. TXT retains length prefixes. An empty TXT
+string is valid, an empty list is invalid. No EDNS, DNSSEC, dynamic update
+or per-opcode semantics beyond MSG-003 are checked. Legacy compression
+inside opaque records (RFC 3597 §4) is unsupported. Do not relocate opaque
+data containing legacy pointers. Pointers into names inside opaque fields
+are rejected because their boundaries cannot be established.
+
+## Verification evidence
+
+[Message harnesses](../proofs/message.rs) check field bounds over arbitrary
+machine offsets and 16-bit lengths, count conversion for every machine
+size, and question cardinality for all opcode/count pairs. The root query
+round trip varies ID, QTYPE and QCLASS over all 16-bit values.
+
+[Integration fixtures](../tests/messages.rs) exercise mixed sections,
+case-sensitive compression, opaque bytes, truncated packets and output
+buffers, and invalid pointer targets. These examples do not prove arbitrary
+message round trips, panic freedom or resource bounds.
+
+The address harness checks the production field-end and address conversion
+helpers for every 16-bit RDLENGTH and arbitrary 17-byte backing data. Only
+lengths 4 and 16 respectively succeed for IPv4 and IPv6, preserving each
+address byte. This proof excludes the enclosing record and compression
+path. The [IPv4 benchmark fixture](../benchmarks/benches/messages.rs)
+checks a compressed response against two independent decoders.

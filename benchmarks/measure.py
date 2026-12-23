@@ -28,7 +28,11 @@ def medians(log, suite):
             name = row[1]
             value, unit = line.split("│")[-4].split()
             results[name] = float(value) * UNITS[unit] / (batch if name in READERS else 1)
-    expected = READERS | BASELINES if suite == "headers" else NAME_CASES
+    expected = {
+        "headers": READERS | BASELINES,
+        "names": NAME_CASES,
+        "messages": {"first_a_lemma", "first_a_domain", "first_a_hickory"},
+    }[suite]
     if results.keys() != expected:
         raise ValueError(f"Unexpected Divan output: {results.keys()}")
     return results
@@ -36,7 +40,7 @@ def medians(log, suite):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("suite", choices=["headers", "names"], nargs="?", default="headers")
+    parser.add_argument("suite", choices=["headers", "names", "messages"], nargs="?", default="headers")
     suite = parser.parse_args().suite
     output = OUTPUT if suite == "headers" else OUTPUT / suite
     output.mkdir(parents=True, exist_ok=True)

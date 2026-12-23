@@ -1,0 +1,7 @@
+profile,operation,median_ns,run1,run2,run3,run4,run5
+default,first_a_domain,16.07,18.02,16.07,15.19,16.12,16.03
+default,first_a_hickory,161.2,160.2,161.2,157.2,161.6,162.0
+default,first_a_lemma,42.55,42.52,42.55,42.72,42.61,42.51
+thin,first_a_domain,14.78,15.11,14.78,14.79,14.74,14.78
+thin,first_a_hickory,151.7,148.5,151.7,152.0,151.6,153.1
+thin,first_a_lemma,41.8,41.57,41.91,41.74,41.92,41.8

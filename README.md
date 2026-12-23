@@ -1,8 +1,33 @@
 ![Lemma — A recursive DNS resolver in Rust](assets/lemma.png)
 
-Lemma encodes and decodes [DNS headers](specs/dns-header.md) and
-[domain names](specs/dns-names.md) in Rust. Whole-message parsing and
-network lookups are not yet supported.
+Lemma is a DNS codec in Rust with borrowed [message views](specs/dns-message.md),
+[headers](specs/dns-header.md) and [domain names](specs/dns-names.md).
+Network lookups are not yet supported.
+
+## DNS messages
+
+```rust
+use lemma::{parse_message, write_message, Header, MessageError, Name, Question};
+
+fn query(out: &mut [u8], id: u16, host: &Name) -> Result<usize, MessageError> {
+    let question = Question { name: host.into(), qtype: 1, qclass: 1 };
+    write_message(out, Header::query(id), &[question], &[], &[], &[])
+}
+
+fn inspect(packet: &[u8]) -> Result<(), MessageError> {
+    let message = parse_message(packet)?;
+    for answer in message.answers() {
+        println!("{:?}", answer.data);
+    }
+    Ok(())
+}
+```
+
+Pass a complete DNS packet without its transport length prefix. The parser
+validates all four sections before returning a view. Names, addresses, TXT
+and opaque data borrow the packet. The writer derives counts and lengths,
+clears the reserved header bit and compresses against the first name.
+Discard partial output if writing fails.
 
 ## DNS headers
 
@@ -74,10 +99,11 @@ To run individual proofs, use the following commands.
   for messages up to 65,535 bytes.
 - `kani proofs/name_limits.rs` verifies label sizes and pointer arithmetic.
 - `kani proofs/name.rs` checks token decoding and [selected name shapes](specs/dns-names.md#verification-evidence).
+- `kani proofs/message.rs` checks [message properties and bounds](specs/dns-message.md#verification-evidence).
 
 ## Performance
 
-We track header and name codec speed and heap allocations alongside correctness. The
-[Divan benchmarks](benchmarks/README.md) compare header fields across four Rust
-libraries and name decoding across three. The benchmark package
+The [Divan benchmarks](benchmarks/README.md) track CPU time and heap
+allocations. Four Rust libraries are compared on header fields. Three are
+compared on name decoding and IPv4 answer extraction. The benchmark package
 keeps comparison libraries out of Lemma's dependency graph.

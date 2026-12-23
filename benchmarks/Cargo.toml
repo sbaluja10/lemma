@@ -18,3 +18,7 @@ harness = false
 [[bench]]
 name = "names"
 harness = false
+
+[[bench]]
+name = "messages"
+harness = false

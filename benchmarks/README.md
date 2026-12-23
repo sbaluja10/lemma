@@ -152,3 +152,25 @@ The compressed input uses a pointer to example.com at offset 12.
 
 Divan reported no heap allocations for these inputs. The CSV also includes
 Lemma's label construction, compressed writing and cycle rejection timings.
+
+## DNS messages
+
+Run `python3 measure.py messages`. The [benchmark](benches/messages.rs)
+extracts the first IPv4 address from one 49-byte response for www.example.com
+with a compressed answer owner. Before timing, Lemma re-encodes the packet
+byte for byte and all three readers check the expected address.
+
+[Apple M4 results](apple-m4-messages.csv) with rustc 1.100.1, in ns per
+extraction. Each profile uses five runs of 500 samples × 4096 iterations.
+
+| Library | Default | ThinLTO | Observed allocations per extraction |
+| --- | ---: | ---: | ---: |
+| domain 0.13.1 | 16.07 | 14.78 | 0 |
+| Lemma | 42.55 | 41.80 | 0 |
+| hickory-proto 0.26.4 | 161.20 | 151.70 | 2 (360 B) |
+
+The output is identical but the work differs. domain stops at the first A
+record using a lazy iterator. Lemma validates the entire packet before
+reading the answer view. Hickory builds an owned message. Divan's allocation
+profiler adds overhead to allocations. This is one cached packet, with no
+network traffic or recursion.
