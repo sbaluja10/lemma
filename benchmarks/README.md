@@ -1,4 +1,4 @@
-# DNS header performance
+# DNS codec performance
 
 The performance goals are zero heap allocations for fixed header operations
 and no unexplained increases in time per operation. Kani remains the correctness
@@ -128,16 +128,27 @@ Before timing, the [name benchmark](benches/names.rs) compares the decoded
 labels and the next field position with domain and Hickory. Inputs include
 the root, binary names at every expanded length from 3 through 255, a
 plain name, a compressed suffix and a nested compressed suffix.
-Only Lemma is timed. This avoids comparing a borrowed view with an owned name.
 
-[Apple M4 results](apple-m4-names.csv) on the same host and compiler as the
-header baseline. Divan reported no allocations in the timed operations.
-An owned `Name` occupies 256 bytes, independent of its content.
+[Apple M4 results](apple-m4-names.csv) with rustc 1.100.1, domain 0.13.1
+and hickory-proto 0.26.4. Each cell shows default / ThinLTO in ns/name,
+using the median of five run medians. Both inputs decode to www.example.com.
+The compressed input uses a pointer to example.com at offset 12.
 
-| Workload | Default (ns/op) | ThinLTO (ns/op) |
-| --- | ---: | ---: |
-| Decode www.example.com | 21.00 | 20.70 |
-| Decode www plus a pointer to example.com | 22.51 | 22.41 |
-| Encode three raw labels | 17.08 | 16.44 |
-| Write a compressed name to a prepared buffer | 15.79 | 15.90 |
-| Reject a pointer back to the current label | 5.44 | 5.31 |
+| Workload | Lemma | domain | Hickory |
+| --- | ---: | ---: | ---: |
+| Expand plain | 14.55 / 14.56 | 16.78 / 15.60 | 37.60 / 34.37 |
+| Expand compressed | 16.66 / 16.74 | 17.78 / 17.51 | 37.21 / 34.83 |
+| Native plain | 20.68 / 20.68 | 5.38 / 4.89 | 24.88 / 19.42 |
+| Native compressed | 21.93 / 21.60 | 6.14 / 6.42 | 26.00 / 24.15 |
+
+- **Expand** writes identical uncompressed wire bytes to a reusable buffer
+  and reports the next field offset. Lemma copies its wire slice. The other
+  adapters iterate labels and write length prefixes. This workload favors
+  Lemma's representation and includes adapter costs.
+- **Native** returns each library's own result and consumed length. domain
+  borrows the packet and can defer label traversal. Lemma and Hickory return
+  owned names. Returning Lemma's 256-byte value can cost more than consuming
+  it immediately in the expansion benchmark.
+
+Divan reported no heap allocations for these inputs. The CSV also includes
+Lemma's label construction, compressed writing and cycle rejection timings.

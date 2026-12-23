@@ -78,6 +78,6 @@ To run individual proofs, use the following commands.
 ## Performance
 
 We track header and name codec speed and heap allocations alongside correctness. The
-[Divan benchmarks](benchmarks/README.md) compare the same decoded fields
-across four Rust libraries and check name interoperability before timing Lemma. The benchmark package
+[Divan benchmarks](benchmarks/README.md) compare header fields across four Rust
+libraries and name decoding across three. The benchmark package
 keeps comparison libraries out of Lemma's dependency graph.

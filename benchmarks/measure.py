@@ -9,7 +9,10 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / "target" / "measurements"
-NAME_CASES = {"plain", "compressed", "encode_labels", "write_compressed", "reject_cycle"}
+NAME_CASES = {"encode_labels", "write_compressed", "reject_cycle"}
+NAME_CASES.update(f"{prefix}{case}_{lib}" for prefix in ("", "native_")
+                  for case in ("plain", "compressed")
+                  for lib in ("lemma", "domain", "hickory"))
 READERS = {"lemma", "dns_parser", "domain", "hickory_proto"}
 BASELINES = {"parse", "serialize", "encode_flags", "decode_flags", "short_header"}
 UNITS = {"ps": 0.001, "ns": 1, "µs": 1000, "us": 1000, "ms": 1e6, "s": 1e9}
