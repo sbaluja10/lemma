@@ -76,6 +76,24 @@ These criteria describe expected behaviour. They do not assert proof coverage.
 
 ## Verification evidence
 
+### Header parser
+
+Run `kani proofs/header.rs` to check the [parser](../src/lib.rs) with the
+[header harnesses](../proofs/header.rs).
+
+| Harness | Scope |
+| --- | --- |
+| `rejects_short_headers` | All byte sequences of length 0–11 return `None`. The typed error and lengths required by HDR-P01 remain open. |
+| `reads_six_fields_in_network_order` | For all 12-byte headers, each raw word equals 256 times its first byte plus its second byte (HDR-P05). |
+| `ignores_bytes_after_the_header` | For every message of length 12–65,535, parsing gives the same result as parsing its first 12 bytes (HDR-P04). |
+
+Together these cover successful decoding and panic safety (HDR-P02–P03)
+within the stated bounds. The upper bound comes from the two-octet TCP
+length field ([RFC 1035 §4.2.2](https://www.rfc-editor.org/rfc/rfc1035#section-4.2.2)).
+Longer Rust slices remain outside this proof.
+
+### Four-bit codes
+
 The [Opcode harness](../proofs/opcode.rs) checks HDR-P07–P09 for
 [`Opcode::new` and `Opcode::value`](../src/opcode.rs) with an unrestricted
 `u8` input. It also checks that the error reports the rejected byte.

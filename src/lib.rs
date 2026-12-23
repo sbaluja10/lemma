@@ -28,39 +28,3 @@ pub fn parse_header(message: &[u8]) -> Option<Header> {
         additionals: u16::from_be_bytes([message[10], message[11]]),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const HEADER: [u8; 12] = [0x12, 0x34, 0x81, 0x80, 0, 1, 0, 2, 0, 3, 0, 4];
-
-    #[test]
-    fn reads_six_fields_in_network_order() {
-        assert_eq!(
-            parse_header(&HEADER),
-            Some(Header {
-                id: 0x1234,
-                flags: 0x8180,
-                questions: 1,
-                answers: 2,
-                authorities: 3,
-                additionals: 4,
-            })
-        );
-    }
-
-    #[test]
-    fn rejects_every_short_prefix() {
-        for length in 0..12 {
-            assert_eq!(parse_header(&HEADER[..length]), None);
-        }
-    }
-
-    #[test]
-    fn ignores_bytes_after_the_header() {
-        let mut message = HEADER.to_vec();
-        message.extend_from_slice(&[3, b'w', b'w', b'w']);
-        assert_eq!(parse_header(&message), parse_header(&HEADER));
-    }
-}

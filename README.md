@@ -30,4 +30,5 @@ constructor preserves values from 0 through 15 and rejects all larger bytes.
 Run these checks from the repository root.
 
 - `kani proofs/opcode.rs` runs the proof with [Kani](https://model-checking.github.io/kani/).
-- `cargo test` runs the remaining header parser tests.
+- `kani proofs/header.rs` verifies [header decoding](specs/dns-header.md#header-parser)
+  for messages up to 65,535 bytes.
