@@ -1,9 +1,11 @@
 mod base_rcode;
 mod flags;
+mod name;
 mod opcode;
 
 pub use base_rcode::{BaseRcode, InvalidBaseRcode};
 pub use flags::{Flags, HeaderDiagnostic};
+pub use name::{parse_name, Name, NameError, MAX_LABEL_LEN, MAX_NAME_LEN};
 pub use opcode::{InvalidOpcode, Opcode};
 
 /// Size of the fixed header in octets (RFC 1035 §4.1.1).

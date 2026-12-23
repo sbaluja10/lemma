@@ -1,7 +1,8 @@
 ![Lemma — A recursive DNS resolver in Rust](assets/lemma.png)
 
-Lemma encodes and decodes [DNS headers](specs/dns-header.md) in Rust.
-It does not yet parse the message body or perform network lookups.
+Lemma encodes and decodes [DNS headers](specs/dns-header.md) and
+[domain names](specs/dns-names.md) in Rust. Whole-message parsing and
+network lookups are not yet supported.
 
 ## DNS headers
 
@@ -27,6 +28,27 @@ nothing about whether the declared questions and records follow.
 - `header.flags.diagnostic()` reports a set Z bit in a response without
   rejecting the header.
 
+## Domain names
+
+```rust
+use lemma::{parse_name, Name, NameError};
+
+fn read_question_name(message: &[u8]) -> Result<(Name, usize), NameError> {
+    let (name, used) = parse_name(message, 12)?;
+    Ok((name, 12 + used))
+}
+```
+
+Pass the complete DNS message and a known name offset. The second value
+returned by `parse_name` is the number of bytes at that offset, including
+a compression pointer if present. The example adds it to the initial offset
+to find the next field.
+
+Use `Name::from_ascii("www.example.com.")` for simple dotted names or
+`Name::from_labels` for binary labels. `as_wire()` gives the expanded bytes.
+`write_compressed` writes into a caller-provided packet using an earlier
+suffix offset. See the [compression rules and limits](specs/dns-names.md#api-and-design-decisions).
+
 ## Verification-first development
 
 Lemma prioritises formal verification over unit and integration testing.
@@ -35,7 +57,7 @@ unit and integration tests that duplicate it. We keep tests for behaviour
 outside the scope or assumptions of our proofs.
 
 [Kani](https://model-checking.github.io/kani/) checks every possible flags
-word and both directions of header serialization. Parser proofs cover inputs
+word and both directions of header serialization. Header parser proofs cover inputs
 from 0 to 65,535 bytes. See the [verification evidence](specs/dns-header.md#verification-evidence)
 for the properties and scope of each proof.
 
@@ -50,10 +72,12 @@ To run individual proofs, use the following commands.
 - `kani proofs/flags.rs` verifies the bit layout, round trips and Z diagnostic.
 - `kani proofs/header.rs` verifies [header decoding](specs/dns-header.md#header-parser)
   for messages up to 65,535 bytes.
+- `kani proofs/name_limits.rs` verifies label sizes and pointer arithmetic.
+- `kani proofs/name.rs` checks token decoding and [selected name shapes](specs/dns-names.md#verification-evidence).
 
 ## Performance
 
-We track header speed and heap allocations alongside correctness. The
+We track header and name codec speed and heap allocations alongside correctness. The
 [Divan benchmarks](benchmarks/README.md) compare the same decoded fields
-across four Rust libraries under two compiler profiles. The benchmark package
+across four Rust libraries and check name interoperability before timing Lemma. The benchmark package
 keeps comparison libraries out of Lemma's dependency graph.

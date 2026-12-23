@@ -116,3 +116,28 @@ Performance checks are proposed. Only Kani currently runs in CI.
    revision on the same hardware. Re-run both revisions after compiler or
    machine changes. Require a reviewed explanation to move a baseline.
    Keep verification mandatory for every optimisation.
+
+## Domain names
+
+Run `python3 measure.py names` from this directory. The output goes to
+`target/measurements/names/`. The same sampling rules apply, with one
+operation per iteration. Run `cargo bench --locked --bench names -- --test`
+for the comparison and a single execution of each workload.
+
+Before timing, the [name benchmark](benches/names.rs) compares the decoded
+labels and the next field position with domain and Hickory. Inputs include
+the root, binary names at every expanded length from 3 through 255, a
+plain name, a compressed suffix and a nested compressed suffix.
+Only Lemma is timed. This avoids comparing a borrowed view with an owned name.
+
+[Apple M4 results](apple-m4-names.csv) on the same host and compiler as the
+header baseline. Divan reported no allocations in the timed operations.
+An owned `Name` occupies 256 bytes, independent of its content.
+
+| Workload | Default (ns/op) | ThinLTO (ns/op) |
+| --- | ---: | ---: |
+| Decode www.example.com | 21.00 | 20.70 |
+| Decode www plus a pointer to example.com | 22.51 | 22.41 |
+| Encode three raw labels | 17.08 | 16.44 |
+| Write a compressed name to a prepared buffer | 15.79 | 15.90 |
+| Reject a pointer back to the current label | 5.44 | 5.31 |
