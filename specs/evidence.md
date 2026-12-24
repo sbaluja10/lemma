@@ -86,13 +86,13 @@ Unlinked harnesses can check additional implementation invariants.
 
 | Rule | Scope | Kani harnesses | Boundary or gap |
 | --- | --- | --- | --- |
-| TR-R01 | Partial | independent_id_and_port creates_standard_iterative_query root_question_round_trip | Draw mapping, header and root question. Excludes actual sends. |
+| TR-R01 | Partial | independent_id_and_port creates_standard_iterative_query root_question_round_trip upstream_wire_query | Draw mapping and complete frame for 1–255 name bytes. Excludes actual sends. |
 | TR-R02 | Partial | bounded_bind_retries independent_id_and_port | Up to 16 collisions. Assumes random draws and bind callbacks. |
 | TR-R03 | Partial | root_response_match one_label_udp_action | Root and one-byte label fixtures. |
-| TR-R04 | Partial | one_label_udp_action write_every_byte_once tcp_length_field | UDP decision, six-byte writes and length decoding. No connection sequencing. |
-| TR-R05 | Partial | one_tcp_frame tcp_length_field | Short streams, all prefixes on immediate EOF. Excludes full validation. |
-| TR-R06 | Partial | absolute_deadline | Simulated countdown through three ticks. |
-| ED-01 | Partial | extended_code_and_fallback | OPT construction. Does not count OPTs in the outgoing packet. |
+| TR-R04 | Partial | one_label_udp_action udp_size_gate upstream_wire_query write_every_byte_once tcp_length_field | UDP decision, query frame, six-byte writes and length decoding. No connection sequencing. |
+| TR-R05 | Partial | udp_size_gate one_tcp_frame tcp_length_field | Datagram limits, short streams, all prefixes on immediate EOF. Excludes full validation. |
+| TR-R06 | Partial | absolute_deadline one_legacy_retry | Simulated countdown through three ticks and deadline reuse during fallback. |
+| ED-01 | Direct | upstream_wire_query | Exact outgoing frame for every ID, type and 1–255 name bytes with EDNS enabled at the encoder. |
 | ED-02 | Partial | extended_code_and_fallback reject_named_opt option_framing | Placement and duplicate checks, options up to eight bytes. |
 | ED-03 | Partial | extended_code_and_fallback | Code composition. Excludes downstream use and storage. |
-| ED-04 | Partial | extended_code_and_fallback | Fallback decision before I/O. |
+| ED-04 | Partial | extended_code_and_fallback one_legacy_retry | Fallback decision, attempt count and deadline preservation. Assumes the callback reports the decision correctly. |

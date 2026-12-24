@@ -3,7 +3,7 @@ set -euo pipefail
 shopt -s failglob
 python3 scripts/evidence.py
 
-# Keep the SOA wire proof, which has a large SAT instance, out of the
+# Keep the large SOA and variable-length query SAT instances out of the
 # concurrent group. Each proof file still runs once, even after failures.
 jobs=1
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
@@ -13,7 +13,7 @@ status=0
 proofs=(proofs/*.rs)
 parallel=()
 for proof in "${proofs[@]}"; do
-    if [[ $proof == proofs/rdata_writer.rs ]]; then
+    if [[ $proof == proofs/rdata_writer.rs || $proof == proofs/transport.rs ]]; then
         echo "Verifying $proof"
         kani "$proof" || status=1
     else

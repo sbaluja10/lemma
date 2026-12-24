@@ -1,20 +1,15 @@
 //! EDNS(0) transaction metadata, RFC 6891 §§6–7.
-use crate::{message, Message, MessageError, Name, Rdata, Record};
+use crate::{message, Message, MessageError, Rdata, Record};
 
 pub(crate) const PAYLOAD: u16 = 1232;
 const OPT: u16 = 41;
 
-pub(crate) fn request() -> Record<'static> {
-    Record {
-        owner: (&Name::ROOT).into(),
-        class: PAYLOAD,
-        ttl: 0,
-        data: Rdata::Unknown {
-            kind: OPT,
-            bytes: &[],
-        },
-    }
-}
+// Root owner, type OPT, advertised size, zero TTL and empty RDATA.
+pub(crate) const REQUEST: [u8; 11] = {
+    let [kind_hi, kind_lo] = OPT.to_be_bytes();
+    let [hi, lo] = PAYLOAD.to_be_bytes();
+    [0, kind_hi, kind_lo, hi, lo, 0, 0, 0, 0, 0, 0]
+};
 
 /// Every option consists of a two-byte code, two-byte length, and payload.
 /// The base transport requests no options and ignores unknown option data.

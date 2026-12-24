@@ -27,8 +27,13 @@ interpretation is provided.
 
 ## Verification evidence
 
-[Three Kani harnesses](../proofs/edns.rs) check the request fields, every
-base code and OPT TTL, section placement, duplicate handling, the fallback
+[Transport harnesses](../proofs/transport.rs) check every byte of the query
+for arbitrary name bytes of lengths 1–255, with and without OPT. A callback model
+checks the EDNS attempt sequence, including both error paths. Only a
+successful legacy indication permits a second call. It must disable
+EDNS and pass the same deadline. The model excludes actual socket I/O.
+
+[Three Kani harnesses](../proofs/edns.rs) check every base code and OPT TTL, section placement, duplicate handling, the fallback
 decision and rejection of a single arbitrary one-byte owner label. For
 all byte strings through length eight, the option scanner accepts exactly
 the empty sequence, a complete single option or two zero-length options.

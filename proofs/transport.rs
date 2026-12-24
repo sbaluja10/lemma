@@ -64,7 +64,7 @@ fn one_label_udp_action() {
         && packet[14] == 0
         && word(15) == qtype
         && word(17) == 1;
-    let action = validation::udp_action(&packet[..length], id, &name, qtype);
+    let action = validation::udp_action(&packet[..length], 512, id, &name, qtype);
     assert_eq!(matches!(action, UdpAction::Ignore), !matched);
     assert_eq!(
         matches!(action, UdpAction::RetryTcp),
@@ -256,5 +256,97 @@ fn tcp_length_field() {
     } else {
         assert_eq!(calls, 2);
         assert_eq!(result.unwrap_err().kind(), ErrorKind::UnexpectedEof);
+    }
+}
+
+#[allow(dead_code)]
+#[path = "../src/edns.rs"]
+mod edns;
+
+#[kani::proof]
+#[kani::unwind(2)]
+fn upstream_wire_query() {
+    let wire: [u8; 255] = kani::any();
+    let n: usize = kani::any();
+    kani::assume(n > 0 && n <= 255);
+    let id: u16 = kani::any();
+    let ty: u16 = kani::any();
+    let opt: bool = kani::any();
+    let mut storage = [0xa5; validation::FRAME_LEN];
+    let frame = validation::query_frame(&mut storage, id, &wire[..n], ty, opt);
+    let size = 16 + n + if opt { 11 } else { 0 };
+    assert_eq!(frame.len(), size + 2);
+    assert_eq!(usize::from(frame[0]) * 256 + usize::from(frame[1]), size);
+    let [a, b] = id.to_be_bytes();
+    let [x, y] = ty.to_be_bytes();
+    let i: usize = kani::any();
+    kani::assume(i < size);
+    let expected = if i < 12 {
+        [a, b, 0, 0, 0, 1, 0, 0, 0, 0, 0, u8::from(opt)][i]
+    } else if i < 12 + n {
+        wire[i - 12]
+    } else if i < 16 + n {
+        [x, y, 0, 1][i - 12 - n]
+    } else {
+        assert!(opt);
+        [0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0][i - 16 - n]
+    };
+    assert_eq!(frame[2 + i], expected);
+    if size + 2 < storage.len() {
+        assert_eq!(storage[2 + size], 0xa5);
+    }
+}
+
+// A matching root question with zero padding of arbitrary length.
+// Even a set TC bit cannot turn an oversized datagram into a TCP retry.
+#[kani::proof]
+#[kani::unwind(3)]
+fn udp_size_gate() {
+    use validation::UdpAction;
+    let edns: bool = kani::any();
+    let tc: bool = kani::any();
+    let limit = validation::udp_limit(edns);
+    assert_eq!(limit, if edns { 1232 } else { 512 });
+    let mut packet = [0u8; 1233];
+    packet[2] = if tc { 0x82 } else { 0x80 };
+    packet[5] = 1;
+    packet[14] = 1;
+    packet[16] = 1;
+    let n: usize = kani::any();
+    kani::assume(n <= limit + 1);
+    let action = validation::udp_action(&packet[..n], limit, 0, &Name::ROOT, 1);
+    let eligible = n >= 17 && n <= limit;
+    assert_eq!(matches!(action, UdpAction::Ignore), !eligible);
+    assert_eq!(matches!(action, UdpAction::RetryTcp), eligible && tc);
+    assert_eq!(matches!(action, UdpAction::Validate), eligible && !tc);
+}
+
+#[kani::proof]
+fn one_legacy_retry() {
+    use std::io::ErrorKind;
+    let end: u64 = kani::any();
+    let first_error: bool = kani::any();
+    let legacy: bool = kani::any();
+    let second_error: bool = kani::any();
+    let mut count = 0;
+    let result = validation::with_edns(end, |deadline, enabled| {
+        assert_eq!(deadline, end);
+        count += 1;
+        assert!(count <= 2);
+        assert_eq!(enabled, count == 1);
+        match count {
+            1 if first_error => Err(ErrorKind::TimedOut),
+            1 => Ok((1, legacy)),
+            _ if second_error => Err(ErrorKind::InvalidData),
+            _ => Ok((2, kani::any())),
+        }
+    });
+    assert_eq!(count, if !first_error && legacy { 2 } else { 1 });
+    if first_error {
+        assert_eq!(result.unwrap_err(), ErrorKind::TimedOut);
+    } else if legacy && second_error {
+        assert_eq!(result.unwrap_err(), ErrorKind::InvalidData);
+    } else {
+        assert_eq!(result.unwrap(), count);
     }
 }

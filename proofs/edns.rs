@@ -5,11 +5,23 @@ include!("../src/lib.rs");
 mod edns;
 use edns::{Metadata, Reply};
 
+fn response_opt() -> Record<'static> {
+    Record {
+        owner: (&Name::ROOT).into(),
+        class: 1232,
+        ttl: 0,
+        data: Rdata::Unknown {
+            kind: 41,
+            bytes: &[],
+        },
+    }
+}
+
 #[kani::proof]
 #[kani::unwind(3)]
 fn extended_code_and_fallback() {
     let mut metadata = Metadata::default();
-    let mut opt = edns::request();
+    let mut opt = response_opt();
     let low = kani::any::<u8>() & 15;
     let base = BaseRcode::new(low).unwrap();
     let requested: bool = kani::any();
@@ -17,15 +29,6 @@ fn extended_code_and_fallback() {
     let legacy = metadata.reply(requested, base);
     assert_eq!(legacy == Reply::RetryPlain, requested && low == 1);
     assert_ne!(legacy, Reply::Reject);
-    assert_eq!(opt.class, 1232);
-    assert_eq!(opt.ttl, 0);
-    assert!(matches!(
-        opt.data,
-        Rdata::Unknown {
-            kind: 41,
-            bytes: []
-        }
-    ));
     let ttl: u32 = kani::any();
     opt.ttl = ttl;
     let additional: bool = kani::any();
@@ -56,7 +59,7 @@ fn reject_named_opt() {
     let name = Name::from_labels([&label[..]]).unwrap();
     let opt = Record {
         owner: (&name).into(),
-        ..edns::request()
+        ..response_opt()
     };
     let mut m = Metadata::default();
     assert!(m.observe(true, opt).is_err());

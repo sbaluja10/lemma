@@ -1,5 +1,5 @@
 //! Blocking, single-server DNS exchanges.
-use crate::{parse_header, write_message, Header, Name, Question, HEADER_LEN, MAX_NAME_LEN};
+use crate::{parse_header, Header, Name, HEADER_LEN, MAX_NAME_LEN};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
@@ -58,7 +58,24 @@ pub(crate) enum UdpAction {
     Validate,
 }
 
-pub(crate) fn udp_action(packet: &[u8], id: u16, name: &Name, qtype: u16) -> UdpAction {
+pub(crate) fn udp_limit(use_edns: bool) -> usize {
+    if use_edns {
+        usize::from(crate::edns::PAYLOAD)
+    } else {
+        512
+    }
+}
+
+pub(crate) fn udp_action(
+    packet: &[u8],
+    limit: usize,
+    id: u16,
+    name: &Name,
+    qtype: u16,
+) -> UdpAction {
+    if packet.len() > limit {
+        return UdpAction::Ignore;
+    }
     match matches_question(packet, id, name, qtype) {
         None => UdpAction::Ignore,
         Some(h) if h.flags.truncated => UdpAction::RetryTcp,
@@ -154,6 +171,37 @@ impl Exchange for DnsTransport {
     }
 }
 
+pub(crate) const FRAME_LEN: usize = 2 + HEADER_LEN + MAX_NAME_LEN + 4 + crate::edns::REQUEST.len();
+
+// The first and only question cannot use compression. Copy the validated
+// name once. UDP skips the length prefix and TCP reuses the full frame.
+pub(crate) fn query_frame<'a>(
+    frame: &'a mut [u8; FRAME_LEN],
+    id: u16,
+    wire: &[u8],
+    qtype: u16,
+    use_edns: bool,
+) -> &'a [u8] {
+    debug_assert!((1..=MAX_NAME_LEN).contains(&wire.len()));
+    let mut header = Header::query(id);
+    header.additionals = u16::from(use_edns);
+    let start = 2 + HEADER_LEN;
+    let end = start + wire.len();
+    let opt = if use_edns {
+        crate::edns::REQUEST.as_slice()
+    } else {
+        &[]
+    };
+    let size = end + 4 + opt.len();
+    frame[..2].copy_from_slice(&((size - 2) as u16).to_be_bytes());
+    frame[2..start].copy_from_slice(&header.to_outgoing_bytes());
+    frame[start..end].copy_from_slice(wire);
+    frame[end..end + 2].copy_from_slice(&qtype.to_be_bytes());
+    frame[end + 2..end + 4].copy_from_slice(&IN.to_be_bytes());
+    frame[end + 4..size].copy_from_slice(opt);
+    &frame[..size]
+}
+
 #[cfg(not(kani))]
 impl Exchange for EdnsTransport {
     fn exchange(
@@ -163,12 +211,22 @@ impl Exchange for EdnsTransport {
         qtype: u16,
         deadline: Instant,
     ) -> io::Result<Vec<u8>> {
-        let (packet, legacy) = attempt(server, name, qtype, deadline, true)?;
-        if legacy {
-            DnsTransport.exchange(server, name, qtype, deadline)
-        } else {
-            Ok(packet)
-        }
+        with_edns(deadline, |end, enabled| {
+            attempt(server, name, qtype, end, enabled)
+        })
+    }
+}
+
+// A legacy reply gets one new transaction, sharing the original deadline.
+pub(crate) fn with_edns<D: Copy, T, E>(
+    deadline: D,
+    mut exchange: impl FnMut(D, bool) -> Result<(T, bool), E>,
+) -> Result<T, E> {
+    let (packet, legacy) = exchange(deadline, true)?;
+    if legacy {
+        exchange(deadline, false).map(|(reply, _)| reply)
+    } else {
+        Ok(packet)
     }
 }
 
@@ -189,29 +247,14 @@ fn attempt(
     let (socket, id) = bind_query(local, deadline, || {
         getrandom::u32().map_err(|e| io::Error::other(e.to_string()))
     })?;
-    let question = Question {
-        name: name.into(),
-        qtype,
-        qclass: IN,
-    };
-    // Reserve the TCP length prefix so fallback needs no new query buffer.
-    let mut frame = [0; 2 + HEADER_LEN + MAX_NAME_LEN + 4 + 11];
-    let opt = use_edns.then(edns::request);
-    let len = write_message(
-        &mut frame[2..],
-        Header::query(id),
-        &[question],
-        &[],
-        &[],
-        opt.as_slice(),
-    )
-    .map_err(|e| io::Error::new(ErrorKind::InvalidInput, e))?;
+    let mut storage = [0; FRAME_LEN];
+    let frame = query_frame(&mut storage, id, name.as_wire(), qtype, use_edns);
     socket.connect(server)?;
     let sent = timed(deadline, |left| {
         socket.set_write_timeout(Some(left))?;
-        socket.send(&frame[2..2 + len])
+        socket.send(&frame[2..])
     })?;
-    if sent != len {
+    if sent != frame.len() - 2 {
         return Err(ErrorKind::WriteZero.into());
     }
 
@@ -226,27 +269,19 @@ fn attempt(
     };
     // RFC 1035 §4.2.1 and RFC 6891 §6.2.3. One spare byte distinguishes
     // exact-fit datagrams from oversized messages truncated by recv().
-    let limit = if use_edns {
-        usize::from(edns::PAYLOAD)
-    } else {
-        512
-    };
+    let limit = udp_limit(use_edns);
     let mut buf = [0; edns::PAYLOAD as usize + 1];
     loop {
         let n = timed(deadline, |left| {
             socket.set_read_timeout(Some(left))?;
             socket.recv(&mut buf[..=limit])
         })?;
-        if n > limit {
-            continue;
-        }
         let packet = &buf[..n];
-        match udp_action(packet, id, name, qtype) {
+        match udp_action(packet, limit, id, name, qtype) {
             UdpAction::Ignore => continue,
             UdpAction::Validate => {}
             UdpAction::RetryTcp => {
-                frame[..2].copy_from_slice(&(len as u16).to_be_bytes());
-                let reply = tcp(server, &frame[..2 + len], deadline)?;
+                let reply = tcp(server, frame, deadline)?;
                 if !matches_question(&reply, id, name, qtype).is_some_and(|h| !h.flags.truncated) {
                     return Err(io::Error::new(
                         ErrorKind::InvalidData,

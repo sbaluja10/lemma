@@ -44,6 +44,14 @@ authenticate its contents or establish authority for any records.
 
 The [Kani harnesses](../proofs/transport.rs) cover the following properties.
 
+- TR-R01, TR-R04. For all 1–255 byte strings as the expanded name, every
+  ID and type, with or without EDNS, the entire outbound frame matches,
+  including the TCP length and optional root OPT. The encoder assumes
+  the input is already a validated name. UDP skips the prefix.
+- TR-R04–05. For a matching root A response header and question with zero
+  padding, all receive lengths through the spare byte respect the classic
+  and EDNS limits. Oversize input is ignored even when TC is set.
+
 - TR-R01–02. For every 32-bit draw, the low 16 bits select the ID and
   the high 14 bits select the port offset. Uniformity depends on the OS
   random source. Socket binding and NAT behavior are outside this proof.
