@@ -15,7 +15,7 @@ For every DNS behaviour change, trace the numbered requirement in `specs/` to th
 - **RFC compliance** — Cite the applicable RFC and section. Distinguish protocol requirements from local resolver policy.
 - **Wire parsing** — Reject malformed packets, compression loops and invalid lengths or offsets before reading beyond a field or packet.
 - **Cache integrity** — Check TTL expiry, negative caching and bailiwick restrictions. Prevent unrelated records from entering the cache.
-- **Response validation** — Match the source endpoint, transaction ID and question to the outstanding query. Validate response flags and record semantics before using the answer.
+- **Response validation** — Match both endpoint addresses and ports, transaction ID and question to the outstanding query (RFC 5452 §9.1). Validate response flags and record semantics before using the answer.
 - **Recursion** — Bound delegation depth, alias chains, retries and total work across the entire lookup, including dependent queries.
 - **Privacy** — Preserve QNAME minimisation and prevent upstream disclosure of names that require local handling.
 - **Concurrency** — Check for cache races, deadlocks and duplicate upstream queries when concurrent lookups should share work.
