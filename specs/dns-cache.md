@@ -66,3 +66,28 @@ Run `cargo test --lib cache::` for key matching, expiry, capacity, independent
 leaders, coalescing, failure caching, NXDOMAIN races, panic recovery and
 timeouts. These tests exercise real threads. Kani does not model scheduling,
 locks or DNS I/O.
+
+## Unresponsive delegations
+
+[Section 3.3 of RFC 9520](https://www.rfc-editor.org/rfc/rfc9520#section-3.3)
+requires limiting traffic to the ancestors of a non-responsive zone.
+The [route table](../src/routes.rs) stores a one-second failure for a
+fresh delegation when every retained destination times out or refuses
+the connection. Resolution stops at that point. A different uncached
+question below that cut returns `ZoneUnavailable` without querying
+ancestors during that second. Reuse neither extends the outage nor
+creates a per-question negative answer. Existing fresh answers, more
+specific working routes and parent-side DS queries remain usable.
+
+A single cached endpoint cannot establish an outage. Each NS must be
+in the child and have glue, with no untried, filtered or excess addresses
+or targets. A reply, including SERVFAIL, disqualifies the set. Failed
+publication cannot overwrite a fresh successful hint. Concurrent callers
+already in flight may still finish. Zero capacity disables suppression,
+and capacity pressure can evict failures. Outages involving external NS
+names or incomplete referrals remain outside this mechanism.
+
+The [reachability proof](../proofs/resolution.rs) checks the first four
+observations for arbitrary initial counts and completeness. It assumes
+one observation per distinct endpoint. A scripted integration test checks
+expiry, cross-question reuse, incomplete glue, DS and sibling isolation.

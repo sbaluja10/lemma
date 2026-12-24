@@ -57,6 +57,7 @@ pub enum ResolveError {
     Cycle,
     NoNameserver,
     AliasedNameserver,
+    ZoneUnavailable,
     UnsupportedType,
     InvalidConfig,
 }
@@ -66,6 +67,7 @@ impl std::fmt::Display for ResolveError {
             Self::Timeout => "resolution timed out",
             Self::Budget => "resolution work limit reached",
             Self::Cycle => "circular DNS dependency",
+            Self::ZoneUnavailable => "delegated nameservers temporarily unreachable",
             Self::AliasedNameserver => "nameserver target is a CNAME",
             Self::NoNameserver => "no usable nameserver response",
             Self::UnsupportedType => "unsupported DNS question type",
@@ -112,6 +114,7 @@ struct Delegation {
     zone: Name,
     servers: Vec<IpAddr>,
     external: Vec<(Name, u16)>,
+    reachability: policy::Reachability,
     expires: Option<Instant>,
 }
 
@@ -212,6 +215,7 @@ impl<T: Exchange> Resolver<T> {
             zone: Name::ROOT,
             servers: self.config.roots.clone(),
             external: Vec::new(),
+            reachability: policy::Reachability::default(),
             expires: None,
         };
         let start = self.rotation.fetch_add(1, Ordering::Relaxed) % root.servers.len();
@@ -223,8 +227,9 @@ impl<T: Exchange> Resolver<T> {
             parents.push(root);
             Delegation {
                 zone: route.zone.clone(),
-                servers: vec![route.server],
+                servers: vec![route.server.ok_or(ResolveError::ZoneUnavailable)?],
                 external: Vec::new(),
+                reachability: policy::Reachability::default(),
                 expires: None,
             }
         } else {
@@ -247,7 +252,7 @@ impl<T: Exchange> Resolver<T> {
                                 cut.external.push((ns.clone(), 28));
                             }
                             for ip in answer.addresses() {
-                                self.add_server(&mut cut.servers, ip)
+                                self.add_server(&mut cut.servers, ip);
                             }
                             if !cut.servers.is_empty() {
                                 cut.expires = cut.expires.map(|end| end.min(answer.expires));
@@ -271,6 +276,7 @@ impl<T: Exchange> Resolver<T> {
             // Do not repeat the same failed destination under another NS name.
             if !work.attempts.insert((name.clone(), qtype, server)) {
                 hint = None;
+                cut.reachability.record(false);
                 continue;
             }
             if !policy::charge(&mut work.remaining) {
@@ -278,7 +284,15 @@ impl<T: Exchange> Resolver<T> {
             }
             let deadline = now + self.config.attempt_timeout.min(work.deadline - now);
             let address = SocketAddr::new(server, self.config.port);
-            let step = match self.transport.exchange(address, name, qtype, deadline) {
+            let exchange = self.transport.exchange(address, name, qtype, deadline);
+            let unresponsive = matches!(&exchange, Err(e) if matches!(
+                e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::ConnectionRefused
+            ));
+            if cut.reachability.record(unresponsive) {
+                self.routes.unavailable(&cut.zone);
+                return Err(ResolveError::ZoneUnavailable);
+            }
+            let step = match exchange {
                 Ok(packet) => edns::parse(&packet).ok().and_then(|(message, metadata)| {
                     if metadata.code(message.header().flags.response_code) > 15 {
                         return None;
@@ -329,14 +343,20 @@ impl<T: Exchange> Resolver<T> {
             }
         }
     }
-    fn add_server(&self, servers: &mut Vec<IpAddr>, ip: IpAddr) {
-        if servers.len() < MAX_SERVERS
-            && (self.config.allow_private || policy::public(ip))
-            && !servers.contains(&ip)
-        {
-            servers.push(ip)
+    /// True when this address is present after admission, including duplicates.
+    fn add_server(&self, servers: &mut Vec<IpAddr>, ip: IpAddr) -> bool {
+        if !self.config.allow_private && !policy::public(ip) {
+            return false;
         }
+        if !servers.contains(&ip) {
+            if servers.len() == MAX_SERVERS {
+                return false;
+            }
+            servers.push(ip);
+        }
+        true
     }
+
     fn interpret(
         &self,
         message: &Message<'_>,
@@ -378,6 +398,7 @@ impl<T: Exchange> Resolver<T> {
     ) -> Option<Delegation> {
         let mut child = None;
         let mut targets = Vec::new();
+        let mut complete = true;
         let mut ttl = u32::MAX;
         for rr in message.authorities().filter(|rr| rr.class == 1) {
             let Rdata::Ns(ns) = rr.data else { continue };
@@ -389,12 +410,16 @@ impl<T: Exchange> Resolver<T> {
             child = Some(owner);
             let target = own(ns);
             // Never let an NS name bypass local policy via supplied glue.
-            if targets.len() < MAX_SERVERS
-                && special::lookup(&target, 1, self.config.forward_private_zones).is_none()
-                && !targets.contains(&target)
-            {
-                targets.push(target)
+            if targets.contains(&target) {
+                continue;
             }
+            if targets.len() >= MAX_SERVERS
+                || special::lookup(&target, 1, self.config.forward_private_zones).is_some()
+            {
+                complete = false;
+                continue;
+            }
+            targets.push(target);
         }
         let parent = zone;
         let zone = child?;
@@ -407,25 +432,33 @@ impl<T: Exchange> Resolver<T> {
             .map(|ns| (ns.clone(), 1))
             .collect();
         let mut servers = Vec::new();
+        let mut covered = [false; MAX_SERVERS];
         for rr in message.additionals().filter(|rr| rr.class == 1) {
             let ip = match rr.data {
                 Rdata::A(addr) => IpAddr::from(*addr),
                 Rdata::Aaaa(addr) => IpAddr::from(*addr),
                 _ => continue,
             };
-            if targets
+            if let Some(index) = targets
                 .iter()
-                .any(|ns| policy::accept_glue(parent, ns, rr.owner))
+                .position(|ns| policy::accept_glue(parent, ns, rr.owner))
             {
                 ttl = ttl.min(policy::ttl(rr.ttl));
-                self.add_server(&mut servers, ip)
+                if self.add_server(&mut servers, ip) {
+                    covered[index] = true;
+                } else {
+                    complete = false;
+                }
             }
         }
         if servers.is_empty() && external.is_empty() {
             return None;
         }
+        complete &= external.is_empty() && covered[..targets.len()].iter().all(|&ok| ok);
+        let reachability = policy::Reachability::new(complete, servers.len());
         servers.reverse();
         Some(Delegation {
+            reachability,
             zone,
             servers,
             external,

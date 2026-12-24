@@ -3,11 +3,12 @@ use crate::{policy, Name};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(crate) struct Route {
     pub zone: Name,
-    pub server: IpAddr,
+    /// None records a short outage, never a negative DNS answer.
+    pub server: Option<IpAddr>,
     expires: Instant,
 }
 
@@ -66,11 +67,28 @@ impl Routes {
 
     /// Publish only after this endpoint supplied a usable answer or a closer cut.
     pub fn remember(&self, zone: &Name, server: IpAddr, expires: Instant) {
+        self.store(zone, Some(server), expires);
+    }
+
+    pub fn unavailable(&self, zone: &Name) {
+        self.store(zone, None, Instant::now() + Duration::from_secs(1));
+    }
+
+    fn store(&self, zone: &Name, server: Option<IpAddr>, expires: Instant) {
         if self.capacity == 0 || expires <= Instant::now() {
             return;
         }
         let key = zone.as_wire().to_ascii_lowercase().into_boxed_slice();
         let mut entries = self.entries.lock().unwrap();
+        // An older failed lookup cannot displace a fresh success, or
+        // extend an already published failure while it is still active.
+        if server.is_none()
+            && entries
+                .get(&key)
+                .is_some_and(|r| Instant::now() < r.expires)
+        {
+            return;
+        }
         if entries.len() >= self.capacity && !entries.contains_key(&key) {
             let victim = entries.keys().next().unwrap().clone();
             entries.remove(&victim);

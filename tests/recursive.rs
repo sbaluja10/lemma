@@ -915,3 +915,99 @@ fn hostile_referrals_fall_back_without_contacting_advertised_traps() {
         [ROOT, PARENT, OTHER, GOOD].map(IpAddr::from)
     );
 }
+
+#[test]
+fn zone_outages_require_a_complete_unresponsive_set_and_expire() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Silent {
+        calls: Arc<AtomicUsize>,
+        incomplete: bool,
+    }
+    impl Exchange for Silent {
+        fn exchange(
+            &self,
+            server: SocketAddr,
+            q: &Name,
+            ty: u16,
+            _: Instant,
+        ) -> io::Result<Vec<u8>> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if server.ip() != IpAddr::from(ROOT) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if ty == 43 {
+                return Ok(reply(q, ty, true, 0, &[], &[], &[]));
+            }
+            if *q == name("other.example") {
+                return Ok(address(q, &OTHER));
+            }
+            let zone = name("down.example");
+            let first = name("a.down.example");
+            let second = name("b.down.example");
+            let glue = [rr(&first, Rdata::A(&PARENT)), rr(&second, Rdata::A(&CHILD))];
+            Ok(reply(
+                q,
+                ty,
+                false,
+                0,
+                &[],
+                &[
+                    rr(&zone, Rdata::Ns((&first).into())),
+                    rr(&zone, Rdata::Ns((&second).into())),
+                ],
+                &glue[..if self.incomplete { 1 } else { 2 }],
+            ))
+        }
+    }
+    let setup_silent = |incomplete| {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let resolver = Resolver::new(
+            Config {
+                roots: vec![ROOT.into()],
+                allow_private: true,
+                ..Config::default()
+            },
+            Silent {
+                calls: calls.clone(),
+                incomplete,
+            },
+        );
+        (resolver, calls)
+    };
+    let (resolver, calls) = setup_silent(false);
+    for (host, ty) in [
+        ("one.down.example", 1),
+        ("two.DOWN.example", 28),
+        ("down.example", 15),
+    ] {
+        assert_eq!(
+            resolver.resolve(&name(host), ty).unwrap_err(),
+            ResolveError::ZoneUnavailable
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+    }
+    // An unrelated sibling and a DS query to the parent remain live.
+    assert_eq!(
+        resolver.resolve(&name("other.example"), 1).unwrap().status,
+        Status::Positive
+    );
+    assert_eq!(
+        resolver.resolve(&name("down.example"), 43).unwrap().status,
+        Status::NoData
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 5);
+    let (partial, partial_calls) = setup_silent(true);
+    for q in ["one.down.example", "two.down.example"] {
+        assert_eq!(
+            partial.resolve(&name(q), 1).unwrap_err(),
+            ResolveError::Timeout
+        );
+    }
+    assert_eq!(partial_calls.load(Ordering::Relaxed), 4);
+    std::thread::sleep(Duration::from_millis(1050));
+    assert_eq!(
+        resolver.resolve(&name("two.down.example"), 28).unwrap_err(),
+        ResolveError::ZoneUnavailable
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 8);
+}

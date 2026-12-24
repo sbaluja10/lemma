@@ -42,6 +42,7 @@ It never supplies an answer, and hits do not extend its lifetime.
 A failed exchange or unusable reply retires only the route instance tried
 by that caller. A newer publication for the same zone survives.
 The route table has its own limit equal to the configured answer capacity.
+The same table holds [short zone outages](dns-cache.md#unresponsive-delegations).
 Both caches are disabled when capacity is zero. DNSSEC validation and
 authoritative service are outside this interface.
 
@@ -63,7 +64,9 @@ before the local deadline are suppressed for one second. An expired
 caller deadline is never published. See [cache policy](dns-cache.md).
 
 The resolver tries a cached route before the roots, falls back to remaining
-parent candidates, and keeps AAAA discovery available if IPv4 fails. Within
+parent candidates, and keeps AAAA discovery available if IPv4 fails.
+A complete delegated address set that fails to respond stops ancestor
+retries and returns `ZoneUnavailable`. Within
 one resolution a destination is tried once per name and type. The shared
 budget can still run out before all alternatives are reached. The library
 supports optional [EDNS(0)](edns.md). DNSSEC validation, DNAME synthesis

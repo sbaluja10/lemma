@@ -129,3 +129,18 @@ fn ds_stays_on_parent_side() {
         assert_eq!(ok, cut <= q);
     }
 }
+
+// A response, skipped endpoint or incomplete set must never create an outage.
+#[kani::proof]
+#[kani::unwind(6)]
+fn zone_outage_requires_all_failures() {
+    let complete: bool = kani::any();
+    let count: usize = kani::any();
+    let failures: [bool; 4] = kani::any();
+    let mut all = complete;
+    let mut evidence = policy::Reachability::new(complete, count);
+    for (index, failed) in failures.iter().copied().enumerate() {
+        all &= failed;
+        assert_eq!(evidence.record(failed), all && count == index + 1);
+    }
+}

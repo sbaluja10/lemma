@@ -116,3 +116,29 @@ pub fn public(ip: IpAddr) -> bool {
 pub fn eligible_cut(qtype: u16, query_len: usize, zone_len: usize) -> bool {
     zone_len < query_len || (qtype != 43 && zone_len == query_len)
 }
+
+/// Evidence for a short zone outage (RFC 9520 §3.3). Only a complete,
+/// fresh address set can establish that *all* servers failed to respond.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Reachability {
+    remaining: usize,
+}
+
+impl Reachability {
+    pub fn new(complete: bool, count: usize) -> Self {
+        Self {
+            remaining: if complete { count } else { 0 },
+        }
+    }
+
+    /// Record exactly one distinct candidate. A response, skipped address or
+    /// local error rules out a zone-wide conclusion for this set.
+    pub fn record(&mut self, unresponsive: bool) -> bool {
+        if !unresponsive || self.remaining == 0 {
+            self.remaining = 0;
+            return false;
+        }
+        self.remaining -= 1;
+        self.remaining == 0
+    }
+}
