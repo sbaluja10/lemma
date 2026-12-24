@@ -1,5 +1,5 @@
 //! Fresh HTTP connections against a controlled origin. No external services.
-use lemma::egress::{Egress, Policy};
+use lemma::egress::{Egress, Policy, UpstreamStage};
 use std::{
     io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
@@ -30,17 +30,36 @@ fn serve(listener: TcpListener) -> io::Result<()> {
 
 fn request(addr: SocketAddr, id: u64, policy: Option<&Egress>) -> io::Result<u128> {
     let start = Instant::now();
-    let mut stream = match policy {
-        Some(table) => table.connect_tcp(id, "api.example.test", addr, TIMEOUT)?,
+    let attempt = policy.map(|table| table.attempt(id));
+    let mut stream = match &attempt {
+        Some(a) => a
+            .connect("api.example.test", addr, TIMEOUT)
+            .map_err(io::Error::other)?,
         None => TcpStream::connect_timeout(&addr, TIMEOUT)?,
     };
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
-    stream.write_all(REQUEST)?;
+    let observe = |stage, result| match &attempt {
+        Some(a) => a.upstream(stage, result).map_err(io::Error::other),
+        None => result,
+    };
+    observe(
+        UpstreamStage::Configure,
+        stream.set_read_timeout(Some(TIMEOUT)),
+    )?;
+    observe(
+        UpstreamStage::Configure,
+        stream.set_write_timeout(Some(TIMEOUT)),
+    )?;
+    observe(UpstreamStage::Write, stream.write_all(REQUEST))?;
     let mut response = [0; RESPONSE.len()];
-    stream.read_exact(&mut response)?;
+    observe(UpstreamStage::Read, stream.read_exact(&mut response))?;
     let elapsed = start.elapsed().as_nanos();
-    assert_eq!(response, RESPONSE);
+    if response != RESPONSE {
+        return observe(
+            UpstreamStage::Validate,
+            Err(io::ErrorKind::InvalidData.into()),
+        )
+        .map(|_| elapsed);
+    }
     Ok(elapsed)
 }
 

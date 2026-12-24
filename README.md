@@ -247,3 +247,34 @@ request). Pass the VM's `IP:18080` to the client example. It prints CSV for
 2,000 alternating-order pairs after 100 warmup pairs, with 100,000 policies.
 There is a 2 ms pause before each pair. Each timing spans a fresh TCP dial through reading the full fixed response.
 DNS, TLS, connection reuse and socket teardown are excluded.
+
+### Attributing failures
+
+Create an attempt per request in the trusted host. For an already resolved
+endpoint call `attempt.connect(host, endpoint, timeout)`. Otherwise supply
+a trusted resolver with its own deadline. The example below uses a fixed
+answer and shows how to pass a parsed status from an HTTP client.
+
+```rust,no_run
+use lemma::egress::{Egress, Failure, UpstreamStage};
+use std::{io::Write, time::Duration};
+fn fetch(table: &Egress, id: u64, read_status: impl FnOnce(&mut std::net::TcpStream) -> std::io::Result<u16>) -> Result<(), Failure> {
+    let attempt = table.attempt(id);
+    let timeout = Duration::from_secs(2);
+    let mut socket = attempt.resolve_and_connect("api.example.org", 80, timeout,
+        |_| Ok([192, 0, 2, 1].into()))?;
+    attempt.upstream(UpstreamStage::Configure, socket.set_write_timeout(Some(timeout)))?;
+    attempt.upstream(UpstreamStage::Configure, socket.set_read_timeout(Some(timeout)))?;
+    attempt.upstream(UpstreamStage::Write,
+        socket.write_all(b"GET / HTTP/1.1\r\nHost: api.example.org\r\nConnection: close\r\n\r\n"))?;
+    let status = attempt.upstream(UpstreamStage::Read, read_status(&mut socket))?;
+    attempt.http_status(status)
+}
+```
+
+The caller receives a typed failure with sandbox ID, cumulative elapsed time,
+stage and optional OS code. No address, name, payload or error text is stored.
+Keep sandbox IDs in access-controlled logs. Aggregate by failure kind for
+metrics. Resolution errors describe the callback, and timeouts identify the
+failed step without assigning a network root cause. The host supplies HTTP
+status and TLS observations. Lemma does not decrypt traffic or export events.

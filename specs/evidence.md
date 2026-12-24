@@ -108,3 +108,4 @@ Unlinked harnesses can check additional implementation invariants.
 | EGR-03 | Partial | egress_prefix_membership | All valid IPv4 and IPv6 prefix lengths and addresses. Excludes parsing, normalization, interval merging and search. |
 | EGR-04 | Open | - | Tests cover concurrent readers and replacement. No concurrency proof. |
 | EGR-05 | Open | - | Loopback integration test covers authorization and TCP dialing. No proof of locking or OS socket behavior. |
+| EGR-06 | Open | - | Tests cover denial before resolution, replacement during resolution, socket failures and HTTP status classification. No proof of host callbacks or diagnostics. |

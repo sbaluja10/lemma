@@ -11,6 +11,7 @@ Wildcard matching here is independent of authoritative DNS wildcards.
 | EGR-03 | Match IPs and CIDRs within their address family. Normalize mapped IPv6 literals to IPv4 and reject mapped CIDR rules. | networks |
 | EGR-04 | Replace or remove a policy atomically for one ID. Checks begun after return see the new state or a later update. | live_updates |
 | EGR-05 | Authorize the name and pinned IP together before opening TCP. | tcp_requires_both_permissions_before_dial |
+| EGR-06 | Attribute failures by sandbox and stage. Check names before host resolution and reauthorize the pinned endpoint. | attributed_policy_and_resolution, attributed_tcp_and_http |
 
 [Implementation](../src/egress.rs) and [verification scope](evidence.md).
 Accept ASCII letters, digits and interior hyphens in labels of 1–63 bytes,

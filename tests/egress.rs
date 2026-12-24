@@ -175,3 +175,97 @@ fn tcp_requires_both_permissions_before_dial() {
     listener.set_nonblocking(true).unwrap();
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
+
+#[test]
+fn attributed_policy_and_resolution() {
+    use lemma::egress::{Denial, FailureKind::*};
+    use std::{io::ErrorKind, time::Duration};
+    let table = Egress::default();
+    let attempt = table.attempt(12);
+    let host = "api.example.org";
+    let denied = || {
+        attempt
+            .resolve_and_connect(host, 80, Duration::from_secs(1), |_| {
+                panic!("disclosed denied name")
+            })
+            .unwrap_err()
+    };
+    assert_eq!(denied().kind, Policy(Denial::MissingPolicy));
+    table.set(12, Arc::default());
+    assert_eq!(denied().kind, Policy(Denial::Name));
+    let install = || {
+        table.set(
+            12,
+            Arc::new(lemma::egress::Policy::compile(&[host]).unwrap()),
+        )
+    };
+    install();
+    let err = attempt
+        .resolve_and_connect(host, 80, Duration::from_secs(1), |_| {
+            Err(ErrorKind::TimedOut.into())
+        })
+        .unwrap_err();
+    assert_eq!(err.kind, Resolution(ErrorKind::TimedOut));
+    assert_eq!(err.sandbox, 12);
+    assert!(!err.to_string().contains(host));
+    let err = attempt
+        .resolve_and_connect(host, 80, Duration::from_secs(1), |_| {
+            Ok("127.0.0.1".parse().unwrap())
+        })
+        .unwrap_err();
+    assert_eq!(err.kind, Policy(Denial::Address));
+    let err = attempt
+        .resolve_and_connect(host, 80, Duration::from_secs(1), |_| {
+            table.set(
+                12,
+                Arc::new(lemma::egress::Policy::compile(&["127.0.0.1"]).unwrap()),
+            );
+            Ok("127.0.0.1".parse().unwrap())
+        })
+        .unwrap_err();
+    assert_eq!(err.kind, Policy(Denial::Name));
+}
+
+#[test]
+fn attributed_tcp_and_http() {
+    use lemma::egress::{FailureKind, UpstreamStage};
+    use std::{
+        io::{ErrorKind, Read},
+        net::TcpListener,
+        time::Duration,
+    };
+    let table = Egress::default();
+    let host = "api.example.org";
+    table.set(9, Arc::new(Policy::compile(&[host, "127.0.0.1"]).unwrap()));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let a = table.attempt(9);
+    let mut socket = a.connect(host, addr, Duration::from_secs(1)).unwrap();
+    drop(listener.accept().unwrap());
+    drop(listener);
+    socket
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let err = a
+        .upstream(UpstreamStage::Read, socket.read_exact(&mut [0]))
+        .unwrap_err();
+    assert_eq!(
+        err.kind,
+        FailureKind::Upstream(UpstreamStage::Read, ErrorKind::UnexpectedEof)
+    );
+    let err = table
+        .attempt(9)
+        .connect(host, addr, Duration::from_secs(1))
+        .unwrap_err();
+    assert_eq!(err.kind, FailureKind::Connect(ErrorKind::ConnectionRefused));
+    assert!(err.os_code.is_some());
+    for status in [200, 399] {
+        a.http_status(status).unwrap();
+    }
+    for status in [400, 429, 503, 599] {
+        assert_eq!(
+            a.http_status(status).unwrap_err().kind,
+            FailureKind::HttpStatus(status)
+        );
+    }
+}

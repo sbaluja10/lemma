@@ -234,10 +234,149 @@ impl Egress {
         endpoint: std::net::SocketAddr,
         timeout: std::time::Duration,
     ) -> std::io::Result<std::net::TcpStream> {
-        if !self.check(id, |p| p.allows_domain(host) && p.allows_ip(endpoint.ip())) {
-            return Err(std::io::ErrorKind::PermissionDenied.into());
-        }
-        // No shard lock held during network I/O. Never resolve again here.
+        self.authorize(id, host, Some(endpoint.ip()))
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::PermissionDenied))?;
         std::net::TcpStream::connect_timeout(&endpoint, timeout)
+    }
+
+    fn authorize(&self, id: u64, host: &str, ip: Option<IpAddr>) -> Result<(), Denial> {
+        let map = self.shard(id).read().map_err(|_| Denial::Unavailable)?;
+        let policy = map.get(&id).ok_or(Denial::MissingPolicy)?;
+        if !policy.allows_domain(host) {
+            return Err(Denial::Name);
+        }
+        if ip.is_some_and(|addr| !policy.allows_ip(addr)) {
+            return Err(Denial::Address);
+        }
+        Ok(())
+    }
+}
+
+use std::{
+    io,
+    net::{SocketAddr, TcpStream},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Denial {
+    MissingPolicy,
+    Unavailable,
+    Name,
+    Address,
+}
+
+/// The observed point of failure. An OS permission error is not a policy denial.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FailureKind {
+    Policy(Denial),
+    Resolution(io::ErrorKind),
+    Connect(io::ErrorKind),
+    Upstream(UpstreamStage, io::ErrorKind),
+    HttpStatus(u16),
+}
+
+/// Stages reported by the host's protocol implementation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UpstreamStage {
+    Configure,
+    Tls,
+    Write,
+    Read,
+    Validate,
+}
+
+/// Safe to aggregate without collecting hostnames, addresses or error strings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Failure {
+    pub sandbox: u64,
+    pub kind: FailureKind,
+    pub elapsed: Duration,
+    pub os_code: Option<i32>,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "sandbox={} failure={:?} elapsed_us={} os_code={:?}",
+            self.sandbox,
+            self.kind,
+            self.elapsed.as_micros(),
+            self.os_code
+        )
+    }
+}
+impl std::error::Error for Failure {}
+
+/// Create one per request. Timings are cumulative from creation.
+pub struct Attempt<'a> {
+    table: &'a Egress,
+    id: u64,
+    start: Instant,
+}
+
+impl Egress {
+    pub fn attempt(&self, id: u64) -> Attempt<'_> {
+        Attempt {
+            table: self,
+            id,
+            start: Instant::now(),
+        }
+    }
+}
+
+impl Attempt<'_> {
+    fn failure(&self, kind: FailureKind, os_code: Option<i32>) -> Failure {
+        Failure {
+            sandbox: self.id,
+            kind,
+            elapsed: self.start.elapsed(),
+            os_code,
+        }
+    }
+
+    /// Check the name before invoking the trusted host resolver. Resolution
+    /// must have its own deadline. Recheck both permissions after resolution.
+    pub fn resolve_and_connect(
+        &self,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+        resolve: impl FnOnce(&str) -> io::Result<IpAddr>,
+    ) -> Result<TcpStream, Failure> {
+        self.table
+            .authorize(self.id, host, None)
+            .map_err(|d| self.failure(FailureKind::Policy(d), None))?;
+        let ip = resolve(host)
+            .map_err(|e| self.failure(FailureKind::Resolution(e.kind()), e.raw_os_error()))?;
+        self.connect(host, SocketAddr::new(ip, port), timeout)
+    }
+
+    /// Same trusted endpoint requirements as Egress::connect_tcp.
+    pub fn connect(
+        &self,
+        host: &str,
+        endpoint: SocketAddr,
+        timeout: Duration,
+    ) -> Result<TcpStream, Failure> {
+        self.table
+            .authorize(self.id, host, Some(endpoint.ip()))
+            .map_err(|d| self.failure(FailureKind::Policy(d), None))?;
+        TcpStream::connect_timeout(&endpoint, timeout)
+            .map_err(|e| self.failure(FailureKind::Connect(e.kind()), e.raw_os_error()))
+    }
+
+    /// Attribute an operation from the host's TLS or application client.
+    pub fn upstream<T>(&self, stage: UpstreamStage, result: io::Result<T>) -> Result<T, Failure> {
+        result.map_err(|e| self.failure(FailureKind::Upstream(stage, e.kind()), e.raw_os_error()))
+    }
+
+    /// Report 4xx and 5xx responses after the host parses a valid HTTP status.
+    pub fn http_status(&self, status: u16) -> Result<(), Failure> {
+        if (400..=599).contains(&status) {
+            return Err(self.failure(FailureKind::HttpStatus(status), None));
+        }
+        Ok(())
     }
 }
