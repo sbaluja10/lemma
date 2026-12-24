@@ -1524,3 +1524,53 @@ fn reverse_zones_keep_private_names_local_and_distinguish_the_apex() {
     }
     assert_eq!(history.lock().unwrap().len(), 6);
 }
+
+#[test]
+fn service_records_keep_literal_targets_and_do_not_trigger_address_queries() {
+    let (resolver, history) = setup(
+        |_, q, ty| {
+            assert_eq!(ty, 33);
+            let target = name("Server.example");
+            let service = |target, priority| {
+                rr(
+                    q,
+                    Rdata::Srv {
+                        priority,
+                        weight: 258,
+                        port: 8443,
+                        target,
+                    },
+                )
+            };
+            let records = [service((&target).into(), 10), service(q.into(), 20)];
+            let packet = reply(q, ty, true, 0, &records, &[], &[]);
+            // The second target matches the question exactly. It must
+            // still be literal, including the suffix shared by both targets.
+            assert!(packet.ends_with(q.as_wire()));
+            assert!(packet
+                .windows(target.as_wire().len())
+                .any(|s| s == target.as_wire()));
+            packet
+        },
+        1,
+    );
+    let owner = name("_https._tcp.example");
+    let answer = resolver.resolve(&owner, 33).unwrap();
+    let [lemma::Value::Srv {
+        priority: 10,
+        weight: 258,
+        port: 8443,
+        target,
+    }, lemma::Value::Srv {
+        priority: 20,
+        target: second,
+        ..
+    }] = &*answer.records
+    else {
+        panic!("unexpected SRV result")
+    };
+    assert_eq!(target.as_wire(), name("Server.example").as_wire());
+    assert_eq!(**second, owner);
+    assert!(Arc::ptr_eq(&answer, &resolver.resolve(&owner, 33).unwrap()));
+    assert_eq!(history.lock().unwrap().len(), 1);
+}

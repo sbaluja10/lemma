@@ -23,6 +23,12 @@ pub enum Value {
         preference: u16,
         exchange: Box<Name>,
     },
+    Srv {
+        priority: u16,
+        weight: u16,
+        port: u16,
+        target: Box<Name>,
+    },
     Soa(Box<ZoneInfo>),
     /// Raw DNS character strings, including their length octets.
     Txt(Box<[u8]>),
@@ -76,6 +82,7 @@ impl Rdata<'_> {
             Self::A(_) => 1,
             Self::Ns(_) => 2,
             Self::Cname(_) => 5,
+            Self::Srv { .. } => 33,
             Self::Dname(_) => 39,
             Self::Soa(_) => 6,
             Self::Ptr(_) => 12,
@@ -101,6 +108,17 @@ impl Rdata<'_> {
             } => Value::Mx {
                 preference,
                 exchange: Box::new(own(exchange)),
+            },
+            Self::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => Value::Srv {
+                priority,
+                weight,
+                port,
+                target: Box::new(own(target)),
             },
             Self::Soa(s) => Value::Soa(Box::new(ZoneInfo {
                 mname: own(s.mname),

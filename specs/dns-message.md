@@ -43,9 +43,9 @@ forwarding use `Message::as_wire()` instead of re-encoding.
 
 ### Scope
 
-The codec targets ordinary DNS queries and responses. It interprets A and
-AAAA for IN, NS, CNAME, [DNAME](dname.md), PTR, SOA, MX, TXT and the RFC 1035 mailbox name
-formats. Other RDATA is opaque. TXT retains length prefixes. An empty TXT
+The codec targets ordinary DNS queries and responses. It interprets IN A,
+AAAA and SRV records, plus NS, CNAME, [DNAME](dname.md), PTR, SOA, MX, TXT
+and the RFC 1035 mailbox name formats. Other RDATA is opaque. TXT retains length prefixes. An empty TXT
 string is valid, an empty list is invalid. No EDNS, DNSSEC, dynamic update
 or per-opcode semantics beyond MSG-003 are checked. Legacy compression
 inside opaque records (RFC 3597 §4) is unsupported. Do not relocate opaque
@@ -83,7 +83,7 @@ ranges over every value of its type unless a narrower range is listed.
 | MSG-002 | [only_previous_boundaries](../proofs/compression.rs) | For every 14-bit target after a one-byte label and root, only the length and root offsets work. The label payload is arbitrary. |
 | MSG-002 | [nested_replay_matches_validation](../proofs/compression.rs) | For a pointer to a compressed two-label name, validation and replay consume two bytes and return the same two arbitrary one-byte labels. The layout crosses a 64-bit boundary in the pointer map. |
 | MSG-001, MSG-002 | [cname_respects_encoded_length](../proofs/compression.rs) | A CNAME pointing to its root owner succeeds exactly at RDLENGTH 2 for every declared length and following byte. The cursor stops before that byte. |
-| MSG-005 | [opaque_record_is_not_interpreted_as_a_name](../proofs/compression.rs) | The record reader preserves type, class and 0–4 arbitrary bytes for types 29–65535 except DNAME (39), consuming only the declared data. |
+| MSG-005 | [opaque_record_is_not_interpreted_as_a_name](../proofs/compression.rs) | The record reader preserves type, class and 0–4 arbitrary bytes for types 29–65535 except DNAME (39) and IN SRV (33), consuming only the declared data. |
 | MSG-005 | [literal_dname_record](../proofs/compression.rs) | For type 39, every class and all 0–4 octet inputs, accept exactly a single uncompressed absolute name and preserve its labels and class. |
 | MSG-002 | [owner_compression_is_byte_exact](../proofs/encoding.rs) | For every pair of single-octet labels, a matching owner becomes a pointer to the question. A different owner remains literal. The IPv4 payload is preserved. |
 | MSG-001, MSG-005 | [section_counts_and_opaque_bytes](../proofs/encoding.rs) | For arbitrary input counts, a fixed layout with one answer, one authority and one additional record writes counts 0/1/1/1, clears Z and preserves the opaque answer's TTL and three payload bytes. |
@@ -119,3 +119,29 @@ prefix and pointer to 14 for a shared final label alone, or a fully
 literal name if the final labels differ. The comparison preserves case.
 Choosing the longest match is Lemma's policy. The RFC permits compression
 without requiring that choice. These checks leave other label layouts open.
+
+## Service locations
+
+[SRV-01 — SRV wire format](https://www.rfc-editor.org/rfc/rfc2782#page-2).
+For IN type 33, decode priority, weight and port as unsigned 16-bit network
+order values followed by exactly one uncompressed domain name. Reject
+compressed targets even if a pointer would lead to a valid name. Write
+the target literally, including suffixes shared with earlier names.
+Type 33 in other classes stays opaque.
+
+[SRV-02 — Target semantics](https://www.rfc-editor.org/rfc/rfc2782#page-3).
+Preserve a root target, which signals that the service is unavailable.
+The resolver returns the RRset without contacting any service or looking
+up target addresses. A service client handles priority, weighted ordering
+and verifying that the target has address records and is not an alias.
+
+The [SRV harnesses](../proofs/srv.rs) check every RDLENGTH and every
+nine-byte RDATA buffer in a root-owner fixture. A successful parse requires
+six numeric bytes followed by a root or a one-octet label and root within
+the declared length. Check all six bytes against independent arithmetic.
+For a one-octet label followed by any 14-bit pointer, the literal target
+decoder rejects the compressed suffix.
+With arbitrary numeric values and a single one-byte target label, check
+retention and the writer's exact offsets when the target equals the owner.
+The [recursive test](../tests/recursive.rs) checks multiple targets, mixed
+case, literal shared suffixes, cache reuse and absence of extra queries.

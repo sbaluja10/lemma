@@ -8,7 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = Config::default();
     let mut edns = false;
     let host = loop {
-        let arg = args.next().ok_or("usage: resolve [--edns] [--minimise] NAME [A|AAAA|NS|CNAME|DNAME|PTR|MX|SOA|TXT|DS|TYPE_NUMBER]")?;
+        let arg = args.next().ok_or("usage: resolve [--edns] [--minimise] NAME [A|AAAA|NS|CNAME|DNAME|PTR|MX|SRV|SOA|TXT|DS|TYPE_NUMBER]")?;
         match arg.as_str() {
             "--edns" => edns = true,
             "--minimise" => config.minimise_qname = true,
@@ -30,6 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "DNAME" => 39,
         "PTR" => 12,
         "MX" => 15,
+        "SRV" => 33,
         "SOA" => 6,
         "TXT" => 16,
         "DS" => 43,
@@ -60,6 +61,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 preference,
                 exchange,
             } => println!("{preference} {}", absolute(exchange)),
+            Value::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => println!("{priority} {weight} {port} {}", absolute(target)),
             Value::Soa(s) => println!(
                 "{} {} {} {} {} {} {}",
                 absolute(&s.mname),

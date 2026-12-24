@@ -68,6 +68,15 @@ impl Writer<'_> {
         Ok(())
     }
 
+    // A suffix shared with the question still stays literal.
+    fn literal_name(&mut self, name: NameRef<'_>) -> Result<()> {
+        for label in name.labels() {
+            self.put(&[label.len() as u8])?;
+            self.put(label)?;
+        }
+        self.put(&[0])
+    }
+
     fn record(&mut self, rr: &Record<'_>) -> Result<()> {
         use crate::Rdata::*;
         let kind = match rr.data {
@@ -75,6 +84,7 @@ impl Writer<'_> {
             Aaaa(_) if rr.class == 1 => 28,
             Ns(_) => 2,
             Cname(_) => 5,
+            Srv { .. } if rr.class == 1 => 33,
             Dname(_) => 39,
             Ptr(_) => 12,
             Mx { .. } => 15,
@@ -105,13 +115,17 @@ impl Writer<'_> {
             A(value) => self.put(value)?,
             Aaaa(value) => self.put(value)?,
             Ns(name) | Cname(name) | Ptr(name) | Mail { name, .. } => self.name(name)?,
-            Dname(name) => {
-                // Even a suffix shared with the question stays literal.
-                for label in name.labels() {
-                    self.put(&[label.len() as u8])?;
-                    self.put(label)?;
-                }
-                self.put(&[0])?;
+            Dname(name) => self.literal_name(name)?,
+            Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => {
+                self.word(priority)?;
+                self.word(weight)?;
+                self.word(port)?;
+                self.literal_name(target)?;
             }
             Mx {
                 preference,

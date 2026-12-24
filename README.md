@@ -25,6 +25,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+For [service locations](specs/dns-message.md#service-locations), query
+type 33 or run `cargo run --release --example resolve -- _sip._tcp.example.org SRV`.
+Each `Value::Srv` contains priority, weight, port and target.
+
 Reuse one resolver across lookups. Share it with `Arc` across threads.
 The default configuration needs direct outbound UDP and TCP port 53.
 It uses the [iterative algorithm](specs/recursive-resolution.md),
@@ -149,6 +153,7 @@ To run individual proofs, use the following commands.
 - `kani proofs/referral.rs` checks [nameserver address admission and deduplication](specs/recursive-resolution.md#selecting-servers).
 - `kani proofs/response.rs` checks [classification of parsed sections](specs/recursive-resolution.md#classifying-parsed-sections).
 - `kani proofs/minimise.rs` checks bounded suffix selection.
+- `kani proofs/srv.rs` checks service fields, literal targets and retention.
 - `kani proofs/dname.rs` checks literal targets and bounded DNAME substitution.
 - `kani proofs/edns.rs` checks OPT fields, option lengths, extended response codes and fallback.
 - `kani proofs/special.rs` checks local name policy and private subnet boundaries.

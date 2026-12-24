@@ -108,6 +108,12 @@ pub enum Rdata<'a> {
         preference: u16,
         exchange: NameRef<'a>,
     },
+    Srv {
+        priority: u16,
+        weight: u16,
+        port: u16,
+        target: NameRef<'a>,
+    },
     Soa(Soa<'a>),
     /// Length-prefixed character strings, including their length octets.
     Txt(&'a [u8]),
@@ -127,7 +133,7 @@ pub enum Rdata<'a> {
 }
 
 pub(crate) fn known(kind: u16, class: u16) -> bool {
-    matches!(kind, 2..=9 | 12 | 14..=16 | 39) || (class == 1 && matches!(kind, 1 | 28))
+    matches!(kind, 2..=9 | 12 | 14..=16 | 39) || (class == 1 && matches!(kind, 1 | 28 | 33))
 }
 
 pub(super) fn address<const N: usize>(bytes: &[u8]) -> Result<&[u8; N], MessageError> {
@@ -222,6 +228,20 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    // RFC 2782 and RFC 6672 §2.5 forbid compressed targets. Starting
+    // at zero leaves no earlier legal pointer target, even after a label.
+    fn literal_name(bytes: &'a [u8]) -> Result<NameRef<'a>, MessageError> {
+        let mut target = Cursor {
+            packet: bytes,
+            pos: 0,
+        };
+        let name = target.name(&mut None)?;
+        if target.pos != bytes.len() {
+            return Err(MessageError::InvalidData);
+        }
+        Ok(name)
+    }
+
     fn question(
         &mut self,
         marks: &mut Option<&mut Boundaries>,
@@ -249,19 +269,13 @@ impl<'a> Cursor<'a> {
         let data = match kind {
             1 if class == 1 => Rdata::A(address(bytes)?),
             28 if class == 1 => Rdata::Aaaa(address(bytes)?),
-            39 => {
-                // RFC 6672 §2.5 forbids compression in DNAME RDATA.
-                // Starting at zero leaves no earlier legal pointer target.
-                let mut target = Cursor {
-                    packet: bytes,
-                    pos: 0,
-                };
-                let name = target.name(&mut None)?;
-                if target.pos != bytes.len() {
-                    return Err(MessageError::InvalidData);
-                }
-                Rdata::Dname(name)
-            }
+            33 if class == 1 => Rdata::Srv {
+                priority: field.word()?,
+                weight: field.word()?,
+                port: field.word()?,
+                target: Self::literal_name(&field.packet[field.pos..])?,
+            },
+            39 => Rdata::Dname(Self::literal_name(bytes)?),
             16 => {
                 check_txt(bytes)?;
                 Rdata::Txt(bytes)

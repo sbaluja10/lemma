@@ -116,6 +116,7 @@ mod cursor {
         kani::assume(kind >= 29 && kind != 39);
         let [hi, lo] = kind.to_be_bytes();
         let class: u16 = kani::any();
+        kani::assume(kind != 33 || class != 1);
         let [x, y] = class.to_be_bytes();
         let len: u8 = kani::any();
         kani::assume(len <= 4);
