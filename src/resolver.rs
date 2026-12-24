@@ -440,7 +440,7 @@ impl<T: Exchange> Resolver<T> {
             Decision::Complete(status, records, lifetime) => Some(Step::Done(Arc::new(Answer {
                 canonical_name: name.clone(),
                 status,
-                records: records.into_boxed_slice(),
+                records: crate::answer::rrset(records),
                 expires: expires(lifetime),
                 followed_alias: false,
             }))),

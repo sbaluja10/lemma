@@ -14,7 +14,7 @@ pub enum Status {
 }
 
 /// An IN record's data, independent of the original packet and compression offsets.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum Value {
     A(Ipv4Addr),
     Aaaa(Ipv6Addr),
@@ -42,7 +42,7 @@ pub enum Value {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ZoneInfo {
     pub mname: Name,
     pub rname: Name,
@@ -58,7 +58,7 @@ pub struct Answer {
     /// Terminal name after any CNAME or DNAME redirects.
     pub canonical_name: Name,
     pub status: Status,
-    /// Owned terminal records. Empty for both negative outcomes.
+    /// Distinct terminal records in first occurrence order. Empty for negative outcomes.
     pub records: Box<[Value]>,
     pub(crate) expires: Instant,
     pub(crate) followed_alias: bool,
@@ -144,4 +144,33 @@ impl Rdata<'_> {
             Self::Mail { .. } | Self::Minfo { .. } => unreachable!("unsupported mailbox question"),
         }
     }
+}
+
+// RFC 2181 §§5–5.2. Call only after checking the whole answer and taking
+// the minimum TTL, including TTLs on repeated data.
+pub(crate) fn rrset(mut records: Vec<Value>) -> Box<[Value]> {
+    if records.len() > 8 {
+        // Bound quadratic work on large TCP answers. Borrow the data while
+        // deciding what to keep so even large opaque records need no clone.
+        let mut seen = std::collections::HashSet::with_capacity(records.len());
+        let keep: Vec<_> = records.iter().map(|rr| seen.insert(rr)).collect();
+        drop(seen);
+        let mut keep = keep.into_iter();
+        records.retain(|_| keep.next().unwrap());
+    } else if records.len() > 1 {
+        let count = compact(&mut records);
+        records.truncate(count);
+    }
+    records.into_boxed_slice()
+}
+
+pub(crate) fn compact<T: Eq>(records: &mut [T]) -> usize {
+    let mut count = 0;
+    for i in 0..records.len() {
+        if !records[..count].contains(&records[i]) {
+            records.swap(count, i);
+            count += 1;
+        }
+    }
+    count
 }

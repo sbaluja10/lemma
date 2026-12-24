@@ -111,3 +111,28 @@ fn retained_soa() {
     assert_eq!(copy.expire, expire);
     assert_eq!(copy.minimum, minimum);
 }
+
+// A byte can encode any equality partition of eight values. The algorithm
+// depends only on Eq and moves whole values, never their contents.
+#[kani::proof]
+#[kani::unwind(10)]
+fn stable_small_rrset() {
+    let input: [u8; 8] = kani::any();
+    let n: usize = kani::any();
+    kani::assume(n <= input.len());
+    let mut output = input;
+    let count = answer::compact(&mut output[..n]);
+    let mut rank = 0;
+    for i in 0..n {
+        let mut first = true;
+        for j in 0..i {
+            first &= input[j] != input[i];
+        }
+        if first {
+            assert!(rank < count);
+            assert_eq!(output[rank], input[i]);
+            rank += 1;
+        }
+    }
+    assert_eq!(count, rank);
+}

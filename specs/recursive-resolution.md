@@ -41,6 +41,14 @@ The transport owns transaction matching. The resolver owns DNS semantics.
   7–9, 14), OPT (41) and meta-queries (249–255) before any exchange.
   This is a library policy. Other types may return opaque records.
 
+- RES-07 — Return each distinct RDATA value once in an accepted terminal
+  RRset. For authoritative data, take the minimum effective TTL across all
+  matching records, including duplicates ([RFC 2181 §§5–5.2](https://www.rfc-editor.org/rfc/rfc2181#section-5)).
+  Preserving first occurrence order and spelling is local policy.
+  Embedded names use ASCII case-insensitive comparison. Opaque RDATA
+  uses byte equality. The [DNAME ambiguity rule](dname.md) applies
+  during classification, before publication.
+
 ## Design
 
 Use one blocking lookup per caller, with shared cache and coalescing.
@@ -210,6 +218,16 @@ These fixtures assume validated, consistent sections. They do not prove
 arbitrary record combinations, referral traversal or behavior under packet loss.
 
 ### Retaining records
+
+For RES-07 the [classifier proof](../proofs/response.rs) varies both
+IPv4 addresses and both TTLs of a two-record authoritative answer.
+The [compaction proof](../proofs/answer.rs) checks all input lengths
+through eight and all equality patterns represented by byte values.
+It verifies that the output prefix contains exactly the first occurrences
+in order. This assumes a consistent equality relation. Larger sets use
+a hash table of borrowed values. [Integration tests](../tests/recursive.rs)
+cover that path with nonadjacent repeats, including a zero TTL, and
+check the short path with case variants of nameserver targets.
 
 An answer must remain usable after its DNS packet is dropped. Preserve the
 record type and value, including the spelling of name labels, when moving

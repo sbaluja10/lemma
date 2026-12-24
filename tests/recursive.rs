@@ -1576,3 +1576,47 @@ fn service_records_keep_literal_targets_and_do_not_trigger_address_queries() {
     assert!(Arc::ptr_eq(&answer, &resolver.resolve(&owner, 33).unwrap()));
     assert_eq!(history.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn repeated_rdata_keeps_wire_order_and_the_shortest_lifetime() {
+    let (resolver, history) = setup(
+        |_, q, ty| {
+            let ips: Vec<_> = (1..=12).map(|i| [192, 0, 2, i]).collect();
+            let mut records: Vec<_> = ips.iter().map(|ip| rr(q, Rdata::A(ip))).collect();
+            let mut repeat = records[1];
+            repeat.ttl = 0;
+            records.insert(7, repeat);
+            records.push(records[0]);
+            reply(q, ty, true, 0, &records, &[], &[])
+        },
+        2,
+    );
+    for _ in 0..2 {
+        let result = resolver.resolve(&name("many.example"), 1).unwrap();
+        assert!(result
+            .addresses()
+            .eq((1..=12).map(|i| IpAddr::from([192, 0, 2, i]))));
+        assert_eq!(result.remaining(), Duration::ZERO);
+    }
+    assert_eq!(history.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn repeated_ns_targets_ignore_ascii_case_and_preserve_first_spelling() {
+    let (resolver, _) = setup(
+        |_, q, ty| {
+            let first = name("Ns.Example");
+            let other = name("ns2.example");
+            let repeat = name("ns.example");
+            let records = [&first, &other, &repeat].map(|ns| rr(q, Rdata::Ns(ns.into())));
+            reply(q, ty, true, 0, &records, &[], &[])
+        },
+        1,
+    );
+    let result = resolver.resolve(&name("example"), 2).unwrap();
+    let [lemma::Value::Ns(a), lemma::Value::Ns(b)] = &*result.records else {
+        panic!("expected two distinct NS records");
+    };
+    assert_eq!(a.as_wire(), name("Ns.Example").as_wire());
+    assert_eq!(b.as_wire(), name("ns2.example").as_wire());
+}

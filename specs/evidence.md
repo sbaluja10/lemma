@@ -60,6 +60,7 @@ Unlinked harnesses can check additional implementation invariants.
 | RES-04 | Partial | lifetime_limits negative_with_soa unrelated_soa_and_wrong_type | All TTL pairs, selected negative evidence. |
 | RES-05 | Partial | budget_is_monotone dispatch_budget_and_window active_question_cycle full_dependency_path | Request dispatch and entry checks. Excludes clock sampling, the shared work object and I/O. |
 | RES-06 | Direct | question_type_partition | All 16-bit types at the admissibility predicate. |
+| RES-07 | Partial | stable_small_rrset address_set_lifetime | Equality patterns through eight values and TTL reduction for two A records. Excludes large-set hashing and cache publication. |
 | QM-01 | Partial | binary_labels_are_indivisible first_eligible_suffix original_or_probe_question | Suffix selection and route ordering. Excludes the route map. |
 | QM-02 | Partial | progress_and_bounds ten_round_limit per_authority_disclosure budget_is_monotone dispatch_budget_and_window | Exact counts and per-request dispatch. Fallback paths remain open. |
 | QM-03 | Partial | probe_progress_and_alias_policy per_authority_disclosure | Probe action and per-authority progress. Actual parent stack restoration is tested. |

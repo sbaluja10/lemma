@@ -404,3 +404,42 @@ fn dname_requires_authority() {
         assert_eq!(lifetime, ttl);
     }
 }
+
+// Authoritative data uses the minimum effective TTL even if the second
+// record duplicates the first and will be suppressed at publication.
+#[kani::proof]
+#[kani::unwind(4)]
+fn address_set_lifetime() {
+    let mut h = response_header();
+    h.answers = 2;
+    let root = Name::ROOT;
+    let bytes: [[u8; 4]; 2] = kani::any();
+    let ttl: [u32; 2] = kani::any();
+    let records = [0usize, 1].map(|i| Record {
+        owner: (&root).into(),
+        class: 1,
+        ttl: ttl[i],
+        data: Rdata::A(&bytes[i]),
+    });
+    let Some(Decision::Complete(Status::Positive, values, lifetime)) = classify(
+        h,
+        question(&root),
+        IntoIterator::into_iter(records),
+        std::iter::empty(),
+        &root,
+        1,
+        &root,
+    ) else {
+        unreachable!()
+    };
+    let expected = if (ttl[0] | ttl[1]) >= 1 << 31 {
+        0
+    } else {
+        ttl[0].min(ttl[1])
+    };
+    assert_eq!(lifetime, expected);
+    assert!(
+        matches!(values.as_slice(), [Value::A(first), Value::A(second)]
+        if u32::from(*first) == u32::from_be_bytes(bytes[0]) && u32::from(*second) == u32::from_be_bytes(bytes[1]))
+    );
+}
