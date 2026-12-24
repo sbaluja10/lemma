@@ -7,11 +7,39 @@ permissions:
 
 jobs:
   proofs:
-    name: Kani proofs
+    # A push can cover fewer commits than the PR. Keep its check distinct.
+    name: ${{ github.event_name == 'pull_request' && 'Kani proofs' || 'Kani proofs (push)' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect Markdown-only changes
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          # Compare the PR merge tree with its base, or the full push with its previous tip.
+          if [[ "$BASE" == 0000000000000000000000000000000000000000 ]]; then
+            BASE=$(git merge-base origin/main HEAD) || exit 0
+          fi
+          # Missing history, empty diffs and non-Markdown paths all select full proofs.
+          paths="$RUNNER_TEMP/kani-paths"
+          git diff --no-renames --name-only -z "$BASE" HEAD -- > "$paths" || exit 0
+          [[ -s "$paths" ]] || exit 0
+          while IFS= read -r -d '' path; do
+            [[ "$path" == *.md ]] || exit 0
+          done < "$paths"
+          echo "docs_only=true" >> "$GITHUB_OUTPUT"
+      - name: Validate the requirement index without running proofs
+        if: steps.changes.outputs.docs_only == 'true'
+        run: |
+          python3 scripts/evidence.py
+          echo "Markdown changes only. Requirement index checked, Kani proofs skipped." >> "$GITHUB_STEP_SUMMARY"
       - uses: model-checking/kani-github-action@v1
+        if: steps.changes.outputs.docs_only != 'true'
         with:
           kani-version: '0.69.0'
           command: bash scripts/verify.sh
