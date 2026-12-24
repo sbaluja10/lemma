@@ -84,9 +84,17 @@ fn ignore_malformed_opt_then_accept_large_reply_with_unknown_option() {
     header[7] = 1;
     header.extend_from_slice(ANSWER);
     header.extend_from_slice(&OPT[..9]);
-    header.extend_from_slice(&[2, 4, 0xfd, 0xff, 2, 0]);
-    header.extend_from_slice(&[0; 512]);
-    socket.send_to(&header, peer).unwrap();
+    let length = header.len();
+    for size in [1233, 1232] {
+        let len = (size - length - 2) as u16;
+        header.truncate(length);
+        header.extend_from_slice(&len.to_be_bytes());
+        header.extend_from_slice(&[0xfd, 0xff]);
+        header.extend_from_slice(&(len - 4).to_be_bytes());
+        header.resize(size, 0);
+        header[3] = if size > 1232 { 3 } else { 0 };
+        socket.send_to(&header, peer).unwrap();
+    }
     assert_eq!(client.join().unwrap(), Ok(Status::Positive));
 }
 

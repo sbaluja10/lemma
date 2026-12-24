@@ -208,13 +208,22 @@ fn attempt(
             edns::Reply::Accept => Ok(false),
         }
     };
-    // Avoid accepting a locally truncated datagram as a complete packet.
-    let mut buf = [0; u16::MAX as usize];
+    // RFC 1035 §4.2.1 and RFC 6891 §6.2.3. One spare byte distinguishes
+    // exact-fit datagrams from oversized messages truncated by recv().
+    let limit = if use_edns {
+        usize::from(edns::PAYLOAD)
+    } else {
+        512
+    };
+    let mut buf = [0; edns::PAYLOAD as usize + 1];
     loop {
         let n = timed(deadline, |left| {
             socket.set_read_timeout(Some(left))?;
-            socket.recv(&mut buf)
+            socket.recv(&mut buf[..=limit])
         })?;
+        if n > limit {
+            continue;
+        }
         let packet = &buf[..n];
         match udp_action(packet, id, name, qtype) {
             UdpAction::Ignore => continue,
@@ -232,9 +241,6 @@ fn attempt(
                 remaining(deadline)?;
                 return Ok((reply, legacy));
             }
-        }
-        if use_edns && packet.len() > usize::from(edns::PAYLOAD) {
-            continue;
         }
         if let Ok(legacy) = validate(packet) {
             remaining(deadline)?;

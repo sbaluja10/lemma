@@ -29,6 +29,13 @@ Explicit binds do not consult the host's automatic allocation range or its
 exclusions. Deployments should permit this range for outbound DNS and account
 for local reservations. NAT can change the externally visible port.
 
+UDP receive buffers have one byte beyond the active limit, 512 octets
+for classic DNS ([RFC 1035 §4.2.1](https://www.rfc-editor.org/rfc/rfc1035#section-4.2.1))
+and 1232 for EDNS. Discard datagrams exceeding that limit before checking
+TC or accepting a valid-looking prefix. Socket errors, including an OS
+report of an oversized datagram, propagate to the caller. TCP uses the
+independent two-octet frame length.
+
 The OS determines timeout granularity. Scheduling
 and syscall overhead can delay a timed-out return. Matching a reply does not
 authenticate its contents or establish authority for any records.

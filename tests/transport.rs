@@ -175,3 +175,33 @@ fn partial_tcp_reads_do_not_restart_the_deadline() {
     });
     assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
 }
+
+// The ignored datagram has a valid 512-byte prefix. Receiving exactly
+// 512 bytes without an extra sentinel slot would silently accept it.
+#[test]
+fn classic_udp_distinguishes_exact_fit_from_an_oversized_prefix() {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    let client = thread::spawn(move || exchange(addr, LIMIT));
+    let (mut packet, peer) = query(&socket);
+    packet[2] = 0x80;
+    packet[3] = 3;
+    packet[11] = 1;
+    packet.extend_from_slice(&[0, 0xff, 0, 0, 1, 0, 0, 0, 0]);
+    let length = packet.len();
+    let payload = (512 - length - 2) as u16;
+    packet.extend_from_slice(&payload.to_be_bytes());
+    packet.resize(512, 0);
+    parse_message(&packet).unwrap();
+    packet.extend_from_slice(&[0; 500]);
+    socket.send_to(&packet, peer).unwrap();
+    // A syntactically complete oversized reply must also be ignored.
+    packet[length..length + 2].copy_from_slice(&(payload + 500).to_be_bytes());
+    parse_message(&packet).unwrap();
+    socket.send_to(&packet, peer).unwrap();
+    packet.truncate(512);
+    packet[length..length + 2].copy_from_slice(&payload.to_be_bytes());
+    packet[3] = 0;
+    socket.send_to(&packet, peer).unwrap();
+    assert_eq!(client.join().unwrap().unwrap(), packet);
+}
