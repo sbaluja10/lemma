@@ -1620,3 +1620,75 @@ fn repeated_ns_targets_ignore_ascii_case_and_preserve_first_spelling() {
     assert_eq!(a.as_wire(), name("Ns.Example").as_wire());
     assert_eq!(b.as_wire(), name("ns2.example").as_wire());
 }
+
+#[test]
+fn minimisation_reuses_only_live_probe_progress_and_never_an_answer() {
+    for ttl in [0, 60] {
+        let (resolver, history) = setup_with(
+            move |_, q, ty| {
+                let mut record = rr(q, Rdata::A(&CHILD));
+                record.ttl = ttl;
+                reply(q, ty, true, 0, &[record], &[], &[])
+            },
+            3,
+            true,
+        );
+        for host in ["one.lab.example", "two.Lab.Example"] {
+            resolver.resolve(&name(host), 1).unwrap();
+        }
+        let queries: Vec<_> = history
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, q, _)| q.clone())
+            .collect();
+        let mut expected = vec![
+            name("example"),
+            name("lab.example"),
+            name("one.lab.example"),
+        ];
+        if ttl == 0 {
+            expected.extend([name("example"), name("lab.example")]);
+        }
+        expected.push(name("two.lab.example"));
+        assert_eq!(queries, expected);
+        // A real query for the probed name must still reach the server.
+        resolver.resolve(&name("example"), 1).unwrap();
+        assert_eq!(history.lock().unwrap().len(), expected.len() + 1);
+    }
+}
+
+#[test]
+fn minimisation_progress_is_private_to_one_endpoint_and_requires_capacity() {
+    for (roots, capacity, expected_probes) in [
+        (vec![ROOT.into()], 0, 2),
+        (vec![ROOT.into(), PARENT.into()], 16, 2),
+        (vec![ROOT.into()], 16, 1),
+    ] {
+        let history = History::default();
+        let transport = Network {
+            history: history.clone(),
+            respond: |_, q: &Name, _| address(q, &CHILD),
+        };
+        let resolver = Resolver::new(
+            Config {
+                roots,
+                cache_capacity: capacity,
+                minimise_qname: true,
+                ..Config::default()
+            },
+            transport,
+        );
+        for host in ["one.example", "two.example"] {
+            resolver.resolve(&name(host), 1).unwrap();
+        }
+        let trace = history.lock().unwrap();
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|(_, q, _)| *q == name("example"))
+                .count(),
+            expected_probes
+        );
+    }
+}

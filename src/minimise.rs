@@ -1,5 +1,9 @@
-//! Bounded query-name minimisation using RFC 9156 §§2.1–2.3.
+//! Bounded query-name minimisation using RFC 9156 §§2–3.
 use crate::Name;
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Mutex;
+use std::time::Instant;
 
 const SINGLE: usize = 4;
 const LIMIT: usize = 10;
@@ -69,5 +73,43 @@ pub(crate) fn question<'a>(
     match probe {
         Some((suffix, _)) => (suffix, 1),
         None => (name, qtype),
+    }
+}
+
+// RFC 9156 §3 steps 5 and 6c. A previous authoritative NOERROR probe
+// lets the same authority advance one step. It never answers a lookup.
+pub(crate) struct Hint<T> {
+    pub zone: Name,
+    pub server: IpAddr,
+    pub expires: T,
+}
+
+impl<T: Ord> Hint<T> {
+    pub(crate) fn usable(&self, zone: &Name, server: IpAddr, now: T) -> bool {
+        now < self.expires && server == self.server && self.zone == *zone
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ProbeCache(Mutex<HashMap<Name, Hint<Instant>>>);
+
+impl ProbeCache {
+    pub(crate) fn known(&self, suffix: &Name, zone: &Name, server: IpAddr) -> bool {
+        let cache = self.0.lock().unwrap();
+        cache
+            .get(suffix)
+            .is_some_and(|hint| hint.usable(zone, server, Instant::now()))
+    }
+
+    pub(crate) fn remember(&self, suffix: &Name, hint: Hint<Instant>, capacity: usize) {
+        let mut cache = self.0.lock().unwrap();
+        if capacity == 0 || hint.expires <= Instant::now() {
+            return;
+        }
+        if cache.len() >= capacity && !cache.contains_key(suffix) {
+            let victim = cache.keys().next().unwrap().clone();
+            cache.remove(&victim);
+        }
+        cache.insert(suffix.clone(), hint);
     }
 }

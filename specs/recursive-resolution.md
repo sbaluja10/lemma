@@ -62,7 +62,8 @@ A failed exchange or unusable reply retires only the route instance tried
 by that caller. A newer publication for the same zone survives.
 The route table has its own limit equal to the configured answer capacity.
 The same table holds [short zone outages](dns-cache.md#unresponsive-delegations).
-Both caches are disabled when capacity is zero. DNSSEC validation and
+Minimisation adds a separate [probe hint table](qname-minimisation.md)
+with the same bound. All caches are disabled when capacity is zero. DNSSEC validation and
 authoritative service are outside this interface.
 
 ## Scope and limits

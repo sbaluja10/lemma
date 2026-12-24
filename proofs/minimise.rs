@@ -96,3 +96,40 @@ fn original_or_probe_question() {
     assert_eq!(kind, if short { 1 } else { ty });
     assert!(std::ptr::eq(name, if short { &suffix.0 } else { &full }));
 }
+
+// The enclosing map supplies the exact A probe name. A hit can advance
+// disclosure only under the same authority and endpoint before expiry.
+#[kani::proof]
+#[kani::unwind(18)]
+fn probe_hint_scope() {
+    use std::net::IpAddr;
+    fn ip() -> IpAddr {
+        if kani::any() {
+            IpAddr::from(kani::any::<[u8; 4]>())
+        } else {
+            IpAddr::from(kani::any::<[u8; 16]>())
+        }
+    }
+    let a: u8 = kani::any();
+    let b: u8 = kani::any();
+    let first = Name::from_labels([[a].as_slice()]).unwrap();
+    let second = Name::from_labels([[b].as_slice()]).unwrap();
+    let server = ip();
+    let candidate = ip();
+    let expires: u64 = kani::any();
+    let now: u64 = kani::any();
+    let hint = minimise::Hint {
+        zone: first,
+        server,
+        expires,
+    };
+    let same = match (server, candidate) {
+        (IpAddr::V4(x), IpAddr::V4(y)) => u32::from(x) == u32::from(y),
+        (IpAddr::V6(x), IpAddr::V6(y)) => u128::from(x) == u128::from(y),
+        _ => false,
+    };
+    assert_eq!(
+        hint.usable(&second, candidate, now),
+        same && now < expires && a.to_ascii_uppercase() == b.to_ascii_uppercase()
+    );
+}

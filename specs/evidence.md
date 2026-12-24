@@ -65,6 +65,7 @@ Unlinked harnesses can check additional implementation invariants.
 | QM-02 | Partial | progress_and_bounds ten_round_limit per_authority_disclosure budget_is_monotone dispatch_budget_and_window | Exact counts and per-request dispatch. Fallback paths remain open. |
 | QM-03 | Partial | probe_progress_and_alias_policy per_authority_disclosure | Probe action and per-authority progress. Actual parent stack restoration is tested. |
 | QM-04 | Partial | replay_only_same_authority | Admission and replay under a one-label authority. Excludes transaction map keying and shared cache separation. |
+| QM-05 | Partial | probe_hint_scope | Every IP pair and ordered clock inputs at the reuse predicate. One-byte zones. Excludes map lookup and publication. |
 
 ## [Cache](dns-cache.md) and [local answers](special-use-names.md)
 

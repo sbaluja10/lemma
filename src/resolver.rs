@@ -35,7 +35,8 @@ pub struct Config {
     /// Shared exchange budget for the question, aliases and NS address lookups.
     pub max_exchanges: u16,
     /// Slots shared by completed answers and active lookups. Route hints have
-    /// a separate limit of the same size. Zero disables both caches and coalescing.
+    /// a separate limit of the same size, as do minimisation hints when enabled.
+    /// Zero disables all caches and coalescing.
     pub cache_capacity: usize,
     /// Permit learned non-public destinations only on trusted private DNS networks.
     pub allow_private: bool,
@@ -86,6 +87,7 @@ pub struct Resolver<T = DnsTransport> {
     cache: Cache<Arc<Answer>, ResolveError>,
     rotation: AtomicUsize,
     routes: Routes,
+    probes: Option<Box<minimise::ProbeCache>>,
 }
 
 impl Default for Resolver<DnsTransport> {
@@ -126,7 +128,9 @@ impl<T: Exchange> Resolver<T> {
             ResolveError::failure_ttl,
         );
         let routes = Routes::new(config.cache_capacity);
+        let probes = (config.minimise_qname && config.cache_capacity > 0).then(Box::default);
         Self {
+            probes,
             config,
             transport,
             cache,
@@ -303,6 +307,13 @@ impl<T: Exchange> Resolver<T> {
                 None
             };
             let (asked, ty) = minimise::question(name, qtype, probe.as_ref());
+            if let (Some(cache), Some((suffix, seen))) = (&self.probes, &probe) {
+                if cache.known(suffix, &cut.zone, server) {
+                    cut.progress = cut.progress.advance_here(*seen);
+                    cut.servers.push(server);
+                    continue;
+                }
+            }
             let step = match work.attempts.entry((asked.clone(), ty, server)) {
                 Entry::Occupied(prior) => {
                     cut.reachability.record(false);
@@ -322,6 +333,21 @@ impl<T: Exchange> Resolver<T> {
                             self.request(&mut cut, server, asked, ty, start + window, &mut last)
                         },
                     )?;
+                    if let (Some(cache), Some((suffix, _)), Some(Step::Done(answer))) =
+                        (&self.probes, &probe, &step)
+                    {
+                        if matches!(answer.status, Status::Positive | Status::NoData) {
+                            cache.remember(
+                                suffix,
+                                minimise::Hint {
+                                    zone: cut.zone.clone(),
+                                    server,
+                                    expires: answer.expires,
+                                },
+                                self.config.cache_capacity,
+                            );
+                        }
+                    }
                     entry.insert(ProbeResult::save(probe.is_some(), &cut.zone, step.as_ref()));
                     step
                 }

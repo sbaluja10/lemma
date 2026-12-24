@@ -25,6 +25,22 @@ classic DNS and EDNS(0). The example accepts `--minimise`.
 - QM-04. Within one resolution, reuse a successful probe only for its
   name, type, destination and authority. Preserve the original absolute
   expiry. Do not publish probe answers to the shared answer cache.
+- QM-05. Across resolutions, a live authoritative positive or NODATA
+  response to an intermediate A probe permits one disclosure step for
+  that exact suffix, zone and server address. This is a local variation
+  of [RFC 9156 §3 steps 5 and 6c](https://www.rfc-editor.org/rfc/rfc9156#section-3).
+  Store only progress metadata. Never answer an actual client question
+  from this hint or refresh its expiry on use. NXDOMAIN, aliases,
+  referrals and failures do not create these hints.
+
+The original type can differ between lookups because the intermediate
+question is always A. For example, after probing `lab.example. A`
+during an A lookup, the same server may skip that probe on a sibling
+AAAA lookup. A direct query for `lab.example. A` still requires an
+ordinary answer. The separate hint table holds at most `cache_capacity`
+suffixes and is absent when capacity is zero or minimisation is off.
+A different endpoint or zone must probe again. Changing delegations can
+leave hints stale until their TTL expires, as with other cached DNS data.
 
 For an AAAA lookup of `secret.branch.child.example.`, the root can see
 `example. A`, the next parent `child.example. A`, and the child
@@ -61,7 +77,13 @@ saved. A replay under the same case-insensitive authority returns the
 original token unchanged. The enclosing transaction map is assumed to
 supply the right question and server.
 
+The QM-05 proof checks the hit predicate for all pairs of IPv4 and IPv6
+addresses, all pairs of 64-bit clock ticks and two one-octet zone labels.
+It assumes the correct suffix lookup and a valid hint. Hashing, publication
+and real time are outside this proof.
+
 [Scripted tests](../tests/recursive.rs) check the actual upstream trace,
 including an intermediate alias, reuse of a matching probe, restoration
-of the parent's disclosure level after failure, and a maximum-length
+of the parent's disclosure level after failure, live and zero-TTL hints,
+endpoint changes, disabled storage, and a maximum-length
 name with budgets immediately below and at the ten-step bound.
