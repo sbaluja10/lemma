@@ -1,0 +1,25 @@
+# Sandbox destination policy
+
+These are local authorization choices. The engine performs no DNS lookups
+and does not alter DNS protocol behavior. ASCII folding follows RFC 4343 §3.
+Wildcard matching here is independent of authoritative DNS wildcards.
+
+| ID | Requirement | Tests in tests/egress.rs |
+| --- | --- | --- |
+| EGR-01 | Deny unknown IDs, empty policies and unmatched destinations. Reject an invalid policy as a unit. | live_updates, invalid_rules |
+| EGR-02 | Fold ASCII case, allow one trailing dot and match exact hosts or a leading wildcard at label boundaries including the apex. | names, invalid_rules |
+| EGR-03 | Match IPs and CIDRs within their address family. Normalize mapped IPv6 literals to IPv4 and reject mapped CIDR rules. | networks |
+| EGR-04 | Replace or remove a policy atomically for one ID. Checks begun after return see the new state or a later update. | live_updates |
+
+[Implementation](../src/egress.rs) and [verification scope](evidence.md).
+Accept ASCII letters, digits and interior hyphens in labels of 1–63 bytes,
+up to 253 bytes without the root dot. Supply international names as A-labels.
+Reject decimal and hexadecimal numeric final labels. Use typed addresses for
+IP checks. CIDRs mask host bits and accept decimal prefix lengths.
+
+The host binds each ID to a trusted sandbox lifetime, serializes updates
+in the intended order and removes the binding before reuse. A read lock
+covers a single decision. Checks already in progress may use the old policy.
+The host must enforce the result, verify that a permitted name matches the
+actual connection, and handle already-open connections. A name decision and
+an IP decision are independent and can observe different versions.

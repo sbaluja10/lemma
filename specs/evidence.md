@@ -98,3 +98,12 @@ Unlinked harnesses can check additional implementation invariants.
 | ED-02 | Partial | extended_code_and_fallback reject_named_opt option_framing | Placement and duplicate checks, options up to eight bytes. |
 | ED-03 | Partial | extended_code_and_fallback wire_address_with_opt | Code composition and wire admission of a root A reply with OPT. Excludes retry scheduling and cache mutation. |
 | ED-04 | Partial | extended_code_and_fallback one_legacy_retry | Fallback decision, attempt count and deadline preservation. Assumes the callback reports the decision correctly. |
+
+## [Sandbox destination policy](egress.md)
+
+| Rule | Scope | Kani harnesses | Boundary or gap |
+| --- | --- | --- | --- |
+| EGR-01 | Open | - | Default denial and invalid rule handling have regression tests only. |
+| EGR-02 | Open | - | Host syntax and wildcard matching have regression tests only. |
+| EGR-03 | Partial | egress_prefix_membership | All valid IPv4 and IPv6 prefix lengths and addresses. Excludes parsing, normalization, interval merging and search. |
+| EGR-04 | Open | - | Tests cover concurrent readers and replacement. No concurrency proof. |

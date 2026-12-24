@@ -209,3 +209,25 @@ The [resolver benchmarks](benchmarks/resolvers.md) compare Lemma with
 Hickory Recursor across one and three delegations. A separate loopback
 suite adds libunbound for address, alias, negative and cached lookups.
 Each run records latency and upstream query counts.
+
+## Sandbox egress decisions
+
+Compile a policy once and install it for a trusted sandbox ID. A wildcard
+covers the apex and all subdomains. Missing IDs deny by default.
+
+```rust
+use lemma::egress::{Egress, Policy};
+use std::sync::Arc;
+
+let table = Egress::default();
+let policy = Policy::compile(&["*.example.org", "192.0.2.0/24"])?;
+table.set(42, Arc::new(policy));
+assert!(table.allows_domain(42, "api.example.org"));
+table.remove(42);
+assert!(!table.allows_domain(42, "api.example.org"));
+# Ok::<(), lemma::egress::InvalidRule>(())
+```
+
+Call `set` again to replace a policy. The host must enforce decisions and
+manage existing connections. See [policy semantics](specs/egress.md).
+Run `cargo run --release --example egress_bench` for lookup and update timings.
