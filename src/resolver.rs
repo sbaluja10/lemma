@@ -462,6 +462,14 @@ impl<T: Exchange> Resolver<T> {
             limits.begin(&SystemClock, self.transport.endpoint(address), asked, ty)?;
         let exchange = match self.transport.exchange(&mut attempt) {
             Ok(bytes) => Ok(bytes),
+            Err(ExchangeError::Io(error)) if attempt.responded() => {
+                if error.kind() == std::io::ErrorKind::TimedOut {
+                    walk.local_timeout();
+                } else {
+                    walk.observe(false, false);
+                }
+                return Ok(None);
+            }
             Err(ExchangeError::Io(error)) => Err(error),
             Err(ExchangeError::Denied(Denied::Retries)) => {
                 walk.observe(false, false);

@@ -135,7 +135,10 @@ specific working routes and parent-side DS queries remain usable.
 
 A single cached endpoint cannot establish an outage. Each NS must be
 in the child and have glue, with no untried, filtered or excess addresses
-or targets. A reply, including SERVFAIL, disqualifies the set. Failed
+or targets. A reply, including SERVFAIL, disqualifies the set.
+A matching truncated UDP response or EDNS downgrade response counts even
+if the follow-up fails. Custom transports call `Attempt::record_reply`
+before fallback. Local expiry alone cannot establish unresponsiveness. Failed
 publication cannot overwrite a fresh successful hint. Concurrent callers
 already in flight may still finish. Zero capacity disables suppression,
 and capacity pressure can evict failures. Outages involving external NS

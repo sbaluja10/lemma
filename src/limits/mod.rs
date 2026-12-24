@@ -74,6 +74,7 @@ impl<T: Copy + Ord> NetworkLimits<T> {
         qtype: u16,
     ) -> Result<Attempt<'a, C>, Denied> {
         Ok(Attempt {
+            responded: false,
             server,
             name,
             qtype,
@@ -86,6 +87,7 @@ impl<T: Copy + Ord> NetworkLimits<T> {
 
 /// A single exchange. All its sends, including fallback, share one deadline.
 pub struct Attempt<'a, C: Clock = SystemClock> {
+    responded: bool,
     server: SocketAddr,
     name: &'a Name,
     qtype: u16,
@@ -94,6 +96,14 @@ pub struct Attempt<'a, C: Clock = SystemClock> {
     ledger: &'a mut QueryLedger,
 }
 impl<'a, C: Clock> Attempt<'a, C> {
+    /// Record a matching response before starting any follow-up exchange.
+    /// An unsuccessful fallback cannot make a responding server unreachable.
+    pub fn record_reply(&mut self) {
+        self.responded = true;
+    }
+    pub(crate) fn responded(&self) -> bool {
+        self.responded
+    }
     pub fn server(&self) -> SocketAddr {
         self.server
     }

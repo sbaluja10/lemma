@@ -75,6 +75,7 @@ mod candidate {
                     Err(e) => Err(e),
                 },
                 ["wait"] => Attempt {
+                    responded: false,
                     server,
                     name: &Name::ROOT,
                     qtype: 1,
@@ -99,6 +100,7 @@ mod candidate {
                     let addr = SocketAddr::new(ip.parse().unwrap(), 53);
                     // Component traces can vary the key within a fixed window.
                     let mut a = Attempt {
+                        responded: false,
                         server: addr,
                         name: &name,
                         qtype,

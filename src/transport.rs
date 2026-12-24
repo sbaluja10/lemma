@@ -292,11 +292,13 @@ fn attempt(ctx: &mut Attempt<'_>, use_edns: bool) -> Result<(Vec<u8>, bool), Exc
             })
         },
         || {
+            ctx.record_reply();
             ctx.issue(Protocol::Tcp)?
                 .send(|addr, _, _, _, _| tcp(addr, frame, deadline))
         },
         validate,
     )?;
+    ctx.record_reply();
     remaining(deadline)?;
     Ok(reply)
 }
