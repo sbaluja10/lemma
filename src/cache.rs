@@ -244,58 +244,60 @@ impl<V: Clone, E: Clone> Cache<V, E> {
             }
 
             let key = (name.clone(), qtype);
-            if let Some(flight) = state.flights.get(&key).cloned() {
-                while flight.outcome.get().is_none() {
-                    let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                        return Err(timeout);
-                    };
-                    state = flight.done.wait_timeout(state, left).unwrap().0;
+            let victim = match admit(
+                state.flights.get(&key).cloned(),
+                cached.is_some(),
+                self.capacity,
+                state.count + state.flights.len(),
+                state.count != 0,
+            ) {
+                Admission::Join(flight) => {
+                    while flight.outcome.get().is_none() {
+                        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                            return Err(timeout);
+                        };
+                        state = flight.done.wait_timeout(state, left).unwrap().0;
+                    }
+                    drop(state);
+                    let outcome = flight.completed();
+                    let expiry = outcome.map(|value| value.expiry);
+                    match policy::follower(Instant::now(), deadline, expiry) {
+                        Decision::Timeout => return Err(timeout),
+                        Decision::Hit => return outcome.unwrap().result.clone(),
+                        Decision::Miss => {}
+                    }
+                    drop(flight);
+                    state = self.state.lock().unwrap();
+                    continue;
                 }
-                drop(state);
-                let outcome = flight.completed();
-                let expiry = outcome.map(|value| value.expiry);
-                match policy::follower(Instant::now(), deadline, expiry) {
-                    Decision::Timeout => return Err(timeout),
-                    Decision::Hit => return outcome.unwrap().result.clone(),
-                    Decision::Miss => {}
-                }
-                drop(flight);
-                state = self.state.lock().unwrap();
-                continue;
-            }
 
-            let occupied = state.count + state.flights.len();
-            let victim = if cached.is_some() {
-                Some(state.evict(name, qtype))
-            } else {
-                match admit(self.capacity, occupied, !state.ready.is_empty()) {
-                    Admission::Bypass => {
-                        drop(state);
-                        let result = resolve();
-                        return if Instant::now() >= deadline {
-                            Err(timeout)
-                        } else {
-                            result.map(|(value, _)| value)
-                        };
-                    }
-                    Admission::Wait => {
-                        state = self
-                            .space
-                            .wait_timeout(state, deadline.saturating_duration_since(Instant::now()))
-                            .unwrap()
-                            .0;
-                        continue;
-                    }
-                    Admission::Insert => None,
-                    Admission::Replace => {
-                        let (owner, bucket) = state.ready.iter().next().unwrap();
-                        let ty = match bucket {
-                            Bucket::Nx(_) => qtype,
-                            Bucket::Typed(entries) => *entries.keys().next().unwrap(),
-                        };
-                        let owner = owner.clone();
-                        Some(state.evict(&owner, ty))
-                    }
+                Admission::Reclaim => Some(state.evict(name, qtype)),
+                Admission::Bypass => {
+                    drop(state);
+                    let result = resolve();
+                    return if Instant::now() >= deadline {
+                        Err(timeout)
+                    } else {
+                        result.map(|(value, _)| value)
+                    };
+                }
+                Admission::Wait => {
+                    state = self
+                        .space
+                        .wait_timeout(state, deadline.saturating_duration_since(Instant::now()))
+                        .unwrap()
+                        .0;
+                    continue;
+                }
+                Admission::Insert => None,
+                Admission::Replace => {
+                    let (owner, bucket) = state.ready.iter().next().unwrap();
+                    let ty = match bucket {
+                        Bucket::Nx(_) => qtype,
+                        Bucket::Typed(entries) => *entries.keys().next().unwrap(),
+                    };
+                    let owner = owner.clone();
+                    Some(state.evict(&owner, ty))
                 }
             };
             let flight = Arc::new(Flight {

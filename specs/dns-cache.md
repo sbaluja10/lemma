@@ -74,6 +74,11 @@ even if a client has already followed it.
 
 ## Verification
 
+[Key identity](../proofs/cache_key.rs) checks every pair of one-byte
+labels and 16-bit types. Equality and the bytes supplied to the hasher
+agree with ASCII folding and exact type matching. This does not prove
+hash collision freedom or the behavior of the map.
+
 Run `kani proofs/cache.rs` for the production [policy](../src/cache_policy.rs).
 The harnesses check strict time comparisons over arbitrary integer ticks
 and bounded admission and publication over valid counts, including
@@ -81,6 +86,8 @@ overflow boundaries. They also check publication conflicts and the
 five-minute failure limit. The dependency admission harness verifies
 the post-insertion capacity bound, exclusion of failures, and protection
 of active and conflicting entries over arbitrary consistent counts.
+On a miss, an existing matching leader takes precedence over eviction,
+waiting and insertion, including when an expired entry is present.
 For a joined request, every combination of leader outcome, expiry,
 current tick and follower deadline yields exactly one of timeout, reuse
 or retry. An uncached error can reach followers only when a leader

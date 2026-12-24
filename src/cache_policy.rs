@@ -26,16 +26,29 @@ pub fn follower<T: Ord>(now: T, deadline: T, outcome: Option<Option<T>>) -> Deci
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Admission {
+pub enum Admission<F> {
+    Join(F),
+    Reclaim,
     Bypass,
     Insert,
     Replace,
     Wait,
 }
 
-// Called only on a miss, after removing any expired entry for this key.
-pub fn admit(capacity: usize, occupied: usize, has_ready: bool) -> Admission {
-    if capacity == 0 {
+// A matching leader takes priority even if an expired name-wide
+// entry appeared while that leader was active.
+pub fn admit<F>(
+    flight: Option<F>,
+    expired: bool,
+    capacity: usize,
+    occupied: usize,
+    has_ready: bool,
+) -> Admission<F> {
+    if let Some(leader) = flight {
+        Admission::Join(leader)
+    } else if expired {
+        Admission::Reclaim
+    } else if capacity == 0 {
         Admission::Bypass
     } else if occupied < capacity {
         Admission::Insert

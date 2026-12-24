@@ -69,9 +69,9 @@ Unlinked harnesses can check additional implementation invariants.
 
 | Rule | Scope | Kani harnesses | Boundary or gap |
 | --- | --- | --- | --- |
-| CAC-R01 | Open | - | Actual map key hashing and lookup. |
+| CAC-R01 | Partial | flight_key_identity | Tuple equality and hash input for every pair of one-byte labels and types. Excludes map lookup and NXDOMAIN buckets. |
 | CAC-R02 | Partial | freshness_and_deadline joined_lookup_deadline | All ordered ticks represented as u64. No clock or locking proof. |
-| CAC-R03 | Open | - | Joining, wake-up and concurrent execution. Checking a follower after completion does not prove coalescing. |
+| CAC-R03 | Partial | flight_key_identity bounded_admission joined_lookup_deadline | A matching flight takes priority on a miss. Excludes map mutation, wake-ups and concurrent schedules. |
 | CAC-R04 | Partial | cache_scope_and_failure_lifetime consistent_publication dependency_admission | Scope, publication and bounded admission before map mutation. |
 | CAC-R05 | Partial | cache_scope_and_failure_lifetime finite_failure_lifetime freshness_and_deadline | Error lifetimes and freshness. Excludes storage under contention. |
 | CAC-R06 | Partial | zone_outage_requires_all_failures ds_stays_on_parent_side | Complete-set outage trigger and DS eligibility. Excludes remembering the outage and recovering from it. |

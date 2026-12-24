@@ -27,8 +27,19 @@ fn bounded_admission() {
     kani::assume(flights <= capacity);
     kani::assume(ready <= capacity - flights);
     let occupied = flights + ready;
-    let action = admit(capacity, occupied, ready > 0);
+    let leader: Option<u64> = kani::any();
+    let expired: bool = kani::any();
+    kani::assume(leader.is_none() || flights > 0);
+    kani::assume(!expired || ready > 0);
+    let action = admit(leader, expired, capacity, occupied, ready > 0);
+    if let Some(id) = leader {
+        assert_eq!(action, Admission::Join(id));
+        return;
+    }
+    assert_eq!(action == Admission::Reclaim, expired);
     let (next_flights, next_ready) = match action {
+        Admission::Join(_) => unreachable!(),
+        Admission::Reclaim => (flights + 1, ready - 1),
         Admission::Bypass | Admission::Wait => (flights, ready),
         Admission::Insert => (flights + 1, ready),
         Admission::Replace => {
