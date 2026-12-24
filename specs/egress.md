@@ -12,6 +12,7 @@ Wildcard matching here is independent of authoritative DNS wildcards.
 | EGR-04 | Replace or remove a policy atomically for one ID. Checks begun after return see the new state or a later update. | live_updates |
 | EGR-05 | Authorize the name and pinned IP together before opening TCP. | tcp_requires_both_permissions_before_dial |
 | EGR-06 | Attribute failures by sandbox and stage. Check names before host resolution and reauthorize the pinned endpoint. | attributed_policy_and_resolution, attributed_tcp_and_http |
+| EGR-07 | Bound diagnostic history and suppress scope guesses on incomplete evidence. | scope_controls, distinct_causes, expiry_and_capacity (src/diagnosis.rs) |
 
 [Implementation](../src/egress.rs) and [verification scope](evidence.md).
 Accept ASCII letters, digits and interior hyphens in labels of 1–63 bytes,
@@ -35,3 +36,22 @@ denial before dialing, revocation and replacement between disjoint rules.
 The check ends before blocking I/O. Replacement cannot cancel an authorized
 dial or revoke a connected stream. This API does not resolve names, check
 ports, authenticate peers or mediate sockets opened outside it.
+
+## Incident correlation
+
+[Diagnoser](../src/diagnosis.rs) uses local arrival time and the most recent
+bounded window of outcomes. A route is a host and destination pair. Compare
+only exact failure kinds, starting with the oldest retained matching failure
+on that route. A peer is a different sandbox on the same route.
+
+- Repeated failure with a successful peer suggests sandbox scope.
+- A failing peer indicates a shared symptom. Also failing on another
+  destination while another host succeeds on the original suggests host scope.
+- Failure on another host and success on another destination from the
+  original host suggest destination scope.
+- Contradictory comparisons can yield mixed evidence. Early eviction
+  suppresses inference until the missing events age out. Policy denials and
+  HTTP responses are direct observations regardless of window contents.
+
+These are local triage rules. Outcomes may reflect correlated workloads,
+retries, or transient congestion. Never change enforcement based on a guess.

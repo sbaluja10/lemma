@@ -109,3 +109,4 @@ Unlinked harnesses can check additional implementation invariants.
 | EGR-04 | Open | - | Tests cover concurrent readers and replacement. No concurrency proof. |
 | EGR-05 | Open | - | Loopback integration test covers authorization and TCP dialing. No proof of locking or OS socket behavior. |
 | EGR-06 | Open | - | Tests cover denial before resolution, replacement during resolution, socket failures and HTTP status classification. No proof of host callbacks or diagnostics. |
+| EGR-07 | Open | - | Deterministic tests for diagnostic inference, stage isolation, expiry and eviction. No proof of causality or deployment-specific sampling. |

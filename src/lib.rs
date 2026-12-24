@@ -144,3 +144,6 @@ pub use resolver::{Config, Resolver};
 
 #[cfg(not(kani))]
 pub mod egress;
+
+#[cfg(not(kani))]
+pub mod diagnosis;

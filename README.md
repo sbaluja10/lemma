@@ -278,3 +278,31 @@ Keep sandbox IDs in access-controlled logs. Aggregate by failure kind for
 metrics. Resolution errors describe the callback, and timeouts identify the
 failed step without assigning a network root cause. The host supplies HTTP
 status and TLS observations. Lemma does not decrypt traffic or export events.
+
+### Diagnosing incidents
+
+Use one `Diagnoser` per isolated fleet on a telemetry worker. Feed one final
+outcome per attempt in arrival order, including successes. Assign stable
+opaque IDs for hosts and destinations (same service, port and protocol).
+Keep sandbox IDs unique throughout the window. Do not sample away successes.
+
+```rust
+use lemma::{diagnosis::Diagnoser, egress::Failure};
+use std::time::Duration;
+let mut monitor = Diagnoser::new(Duration::from_secs(10), 4096);
+let mut observe = |host, destination, sandbox, outcome: Result<(), Failure>| {
+    match outcome {
+        Ok(()) => monitor.success(host, destination, sandbox),
+        Err(failure) => {
+            let report = monitor.diagnose(host, destination, failure);
+            eprintln!("{:?} {}", report.finding, report.next_check());
+        }
+    }
+};
+observe(1, 2, 3, Ok(()));
+```
+
+Run `cargo run --example diagnose` to replay two local VM failures. The
+10-second window and 4,096-event capacity are example settings. Size for
+peak completion rate times window length. Failure analysis scans the retained
+events. See [inference rules and limits](specs/egress.md#incident-correlation).
