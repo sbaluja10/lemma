@@ -79,7 +79,16 @@ overflow boundaries. They also check publication conflicts and the
 five-minute failure limit. The dependency admission harness verifies
 the post-insertion capacity bound, exclusion of failures, and protection
 of active and conflicting entries over arbitrary consistent counts.
-These checks assume an ordered clock and consistent counts.
+For a joined request, every combination of leader outcome, expiry,
+current tick and follower deadline yields exactly one of timeout, reuse
+or retry. An uncached error can reach followers only when a leader
+completed and the follower still has time. These checks assume an
+ordered clock and consistent counts.
+
+[Resolver policy](../proofs/iteration.rs) checks direct NXDOMAIN scope
+for all statuses and alias flags, and the selected failure lifetime for
+every error variant. This excludes determining whether an upstream
+answer or an error was classified correctly.
 
 Run `cargo test --lib cache::` for key matching, expiry, capacity, independent
 leaders, coalescing, failure caching, NXDOMAIN races, panic recovery and
@@ -106,7 +115,9 @@ already in flight may still finish. Zero capacity disables suppression,
 and capacity pressure can evict failures. Outages involving external NS
 names or incomplete referrals remain outside this mechanism.
 
-The [reachability proof](../proofs/resolution.rs) checks the first four
-observations for arbitrary initial counts and completeness. It assumes
+The [reachability proof](../proofs/resolution.rs) checks all 32 possible
+candidate observations and one more for arbitrary initial counts and
+completeness. Only the last failure of a complete unresponsive set can
+trigger an outage, at most once. It assumes
 one observation per distinct endpoint. A scripted integration test checks
 expiry, cross-question reuse, incomplete glue, DS and sibling isolation.

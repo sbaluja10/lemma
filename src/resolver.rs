@@ -2,13 +2,13 @@
 use crate::routes::Routes;
 use crate::{
     cache::Cache,
-    edns, minimise, policy,
+    edns, iteration, minimise, policy,
     referral::{self, add_server},
     response::{classify, Decision},
     roots,
     special::{self, Local},
     transport::{DnsTransport, Exchange},
-    Answer, Message, Name, Status, Value,
+    Answer, Message, Name, ResolveError, Status, Value,
 };
 use std::collections::{hash_map::Entry, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -17,8 +17,6 @@ use std::sync::{
     Arc,
 };
 use std::time::{Duration, Instant};
-
-const MAX_DEPTH: usize = 16;
 
 /// Upstream endpoints, work limits and local policy for one resolver.
 /// Use a fresh resolver when changing policy so cached answers stay isolated.
@@ -60,35 +58,6 @@ impl Default for Config {
         }
     }
 }
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum ResolveError {
-    Timeout,
-    Budget,
-    Cycle,
-    NoNameserver,
-    AliasedNameserver,
-    ZoneUnavailable,
-    NameTooLong,
-    UnsupportedType,
-    InvalidConfig,
-}
-impl std::fmt::Display for ResolveError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Timeout => "resolution timed out",
-            Self::Budget => "resolution work limit reached",
-            Self::Cycle => "circular DNS dependency",
-            Self::NameTooLong => "DNAME substitution exceeds 255 bytes",
-            Self::ZoneUnavailable => "delegated nameservers temporarily unreachable",
-            Self::AliasedNameserver => "nameserver target is a CNAME",
-            Self::NoNameserver => "no usable nameserver response",
-            Self::UnsupportedType => "unsupported DNS question type",
-            Self::InvalidConfig => "invalid resolver configuration",
-        })
-    }
-}
-impl std::error::Error for ResolveError {}
 
 /// A blocking iterative resolver for Internet-class DNS questions.
 ///
@@ -168,15 +137,8 @@ impl<T: Exchange> Resolver<T> {
     pub fn new(config: Config, transport: T) -> Self {
         let cache = Cache::with_policy(
             config.cache_capacity,
-            |answer: &Arc<Answer>| answer.status == Status::NxDomain && !answer.followed_alias,
-            |error| match error {
-                ResolveError::NoNameserver
-                | ResolveError::AliasedNameserver
-                | ResolveError::Cycle
-                | ResolveError::Budget
-                | ResolveError::Timeout => Duration::from_secs(1),
-                _ => Duration::ZERO,
-            },
+            |answer: &Arc<Answer>| iteration::name_wide(answer.status, answer.followed_alias),
+            ResolveError::failure_ttl,
         );
         let routes = Routes::new(config.cache_capacity);
         Self {
@@ -197,7 +159,7 @@ impl<T: Exchange> Resolver<T> {
     /// Returns [ResolveError] for unsupported question types, invalid configuration,
     /// unresolved dependencies, exhausted limits or unusable upstream responses.
     pub fn resolve(&self, name: &Name, qtype: u16) -> Result<Arc<Answer>, ResolveError> {
-        if matches!(qtype, 0 | 3 | 4 | 7..=9 | 14 | 41 | 249..=255 | 65535) {
+        if !iteration::supported(qtype) {
             return Err(ResolveError::UnsupportedType);
         }
         let deadline = Instant::now()
@@ -258,12 +220,7 @@ impl<T: Exchange> Resolver<T> {
                 followed_alias: false,
             }));
         }
-        if work.active.iter().any(|(n, t)| *t == qtype && n == name) {
-            return Err(ResolveError::Cycle);
-        }
-        if work.active.len() >= MAX_DEPTH {
-            return Err(ResolveError::Budget);
-        }
+        iteration::admit(&work.active, name, qtype)?;
         let dependency = !work.active.is_empty() && self.config.cache_capacity != 0;
         if dependency {
             if let Some(result) = self.cache.ready(name, qtype, work.deadline) {
@@ -333,11 +290,13 @@ impl<T: Exchange> Resolver<T> {
             }
             let Some(server) = cut.servers.pop() else {
                 if let Some((ns, ty)) = cut.external.pop() {
-                    match self.search(&ns, ty, Purpose::Nameserver, work) {
+                    let result = self.search(&ns, ty, Purpose::Nameserver, work);
+                    let status = result.as_ref().map(|a| a.status).map_err(|e| *e);
+                    if iteration::try_ipv6(ty, status) {
+                        cut.external.push((ns, 28));
+                    }
+                    match result {
                         Ok(answer) => {
-                            if ty == 1 && answer.status != Status::NxDomain {
-                                cut.external.push((ns.clone(), 28));
-                            }
                             for ip in answer.addresses() {
                                 add_server(self.config.allow_private, &mut cut.servers, ip);
                             }
@@ -345,12 +304,7 @@ impl<T: Exchange> Resolver<T> {
                                 cut.expires = cut.expires.map(|end| end.min(answer.expires));
                             }
                         }
-                        Err(e) => {
-                            if ty == 1 && e != ResolveError::AliasedNameserver {
-                                cut.external.push((ns, 28));
-                            }
-                            last = e
-                        }
+                        Err(e) => last = e,
                     }
                     continue;
                 }

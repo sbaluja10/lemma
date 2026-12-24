@@ -131,3 +131,27 @@ fn dependency_admission() {
         Skip
     );
 }
+
+#[kani::proof]
+fn joined_lookup_deadline() {
+    let now: u64 = kani::any();
+    let deadline: u64 = kani::any();
+    let completed: bool = kani::any();
+    let expiry: Option<u64> = kani::any();
+    let result = policy::follower(now, deadline, completed.then_some(expiry));
+    let expired = matches!(expiry, Some(end) if now >= end);
+    assert_eq!(result == Decision::Timeout, now >= deadline);
+    assert_eq!(
+        result == Decision::Hit,
+        now < deadline && completed && !expired
+    );
+    assert_eq!(
+        result == Decision::Miss,
+        now < deadline && (!completed || expired)
+    );
+    // A completed uncacheable failure can be shared, but never a ready hit.
+    if expiry.is_none() && now < deadline {
+        assert_eq!(lookup(now, deadline, expiry), Decision::Miss);
+        assert_eq!(result == Decision::Hit, completed);
+    }
+}

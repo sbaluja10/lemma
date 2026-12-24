@@ -149,6 +149,7 @@ To run individual proofs, use the following commands.
 - `kani proofs/name.rs` checks token decoding and [selected name shapes](specs/dns-names.md#verification-evidence).
 - `kani proofs/message.rs` checks [message properties and bounds](specs/dns-message.md#verification-evidence).
 - `kani proofs/resolution.rs` checks TTLs, work accounting, response decisions and selected zone boundaries.
+- `kani proofs/iteration.rs` checks dependency limits, cycle detection, fallback, error lifetimes and cache scope.
 - `kani proofs/routes.rs` checks candidate order and DS parent selection.
 - `kani proofs/referral.rs` checks [nameserver address admission and deduplication](specs/recursive-resolution.md#selecting-servers).
 - `kani proofs/response.rs` checks [classification of parsed sections](specs/recursive-resolution.md#classifying-parsed-sections).

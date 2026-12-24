@@ -252,14 +252,12 @@ impl<V: Clone, E: Clone> Cache<V, E> {
                     state = flight.done.wait_timeout(state, left).unwrap().0;
                 }
                 drop(state);
-                let now = Instant::now();
-                if now >= deadline {
-                    return Err(timeout);
-                }
-                if let Some(outcome) = flight.completed() {
-                    if outcome.expiry.is_none_or(|end| now < end) {
-                        return outcome.result.clone();
-                    }
+                let outcome = flight.completed();
+                let expiry = outcome.map(|value| value.expiry);
+                match policy::follower(Instant::now(), deadline, expiry) {
+                    Decision::Timeout => return Err(timeout),
+                    Decision::Hit => return outcome.unwrap().result.clone(),
+                    Decision::Miss => {}
                 }
                 drop(flight);
                 state = self.state.lock().unwrap();

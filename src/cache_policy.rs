@@ -16,6 +16,15 @@ pub fn lookup<T: Ord>(now: T, deadline: T, expiry: Option<T>) -> Decision {
     }
 }
 
+/// A joined lookup has its own deadline. A failed or late leader leaves
+/// no outcome. An uncached error is still shared with existing followers.
+pub fn follower<T: Ord>(now: T, deadline: T, outcome: Option<Option<T>>) -> Decision {
+    match outcome {
+        Some(None) if now < deadline => Decision::Hit,
+        _ => lookup(now, deadline, outcome.flatten()),
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Admission {
     Bypass,

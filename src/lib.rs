@@ -118,6 +118,8 @@ mod answer;
 #[cfg(not(kani))]
 mod cache;
 #[cfg(not(kani))]
+mod iteration;
+#[cfg(not(kani))]
 mod policy;
 #[cfg(not(kani))]
 mod referral;
@@ -136,4 +138,6 @@ pub mod transport;
 #[cfg(not(kani))]
 pub use answer::{Answer, Status, Value, ZoneInfo};
 #[cfg(not(kani))]
-pub use resolver::{Config, ResolveError, Resolver};
+pub use iteration::ResolveError;
+#[cfg(not(kani))]
+pub use resolver::{Config, Resolver};

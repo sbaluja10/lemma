@@ -37,6 +37,10 @@ The transport owns transaction matching. The resolver owns DNS semantics.
   server addresses, to the same work budget and total deadline. Reject
   circular dependencies and bound nesting (RFC 1035 §7.2).
 
+- RES-06 — Reject types 0 and 65535, obsolete mailbox questions (3, 4,
+  7–9, 14), OPT (41) and meta-queries (249–255) before any exchange.
+  This is a library policy. Other types may return opaque records.
+
 ## Design
 
 Use one blocking lookup per caller, with shared cache and coalescing.
@@ -113,6 +117,21 @@ and IPv4-mapped IPv6 glue. The test verifies the exact destination trace
 and reuse of the accepted answer after two more authorities send
 contradictory CNAME and NXDOMAIN responses. These scenarios do not prove full
 traversal or arbitrary response safety.
+
+### Active dependencies
+
+The [iteration harnesses](../proofs/iteration.rs) check RES-05 on every
+path length through 16. Names are represented by equality classes.
+There are at most 17 names including the candidate, so byte identities
+can represent every partition. All question types vary independently.
+An existing pair reports a cycle, otherwise only the full path refuses
+entry. A separate one-entry check compares real names with one arbitrary
+octet each and independent case folding. This does not prove equality
+for arbitrary expanded names or proper stack updates by every caller.
+
+The same harnesses check the RES-06 type partition and the IPv6 fallback
+decision for all types, statuses and error variants. Only an A dependency
+can schedule AAAA. An aliased NS target or NXDOMAIN prevents that retry.
 
 ### Selecting servers
 
