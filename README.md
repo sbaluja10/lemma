@@ -128,7 +128,8 @@ word and both directions of header serialization. Header parser proofs cover inp
 from 0 to 65,535 bytes. See the [verification evidence](specs/dns-header.md#verification-evidence)
 for the properties and scope of each proof.
 
-GitHub Actions runs every `proofs/*.rs` file on pushes and pull requests.
+GitHub Actions checks every `proofs/*.rs` file on pushes and pull requests,
+two files at a time. Local runs use one worker to limit memory use.
 The **Kani proofs** check fails if any proof fails or no proof files are found.
 With Kani 0.69.0 installed, run the same suite locally with `bash scripts/verify.sh` from the repository root.
 
