@@ -1,4 +1,5 @@
 """Measure source lines reached by Kani and integration tests, independently."""
+import argparse
 import hashlib
 import json
 import os
@@ -110,9 +111,52 @@ def kani_coverage(work):
     return covered, completed
 
 
+def check_report(path):
+    """Check provenance and inventory consistency without invoking the verifier."""
+    report = json.loads(path.read_text())
+    if not isinstance(report, dict) or report.get("inputs_sha256") != fingerprint():
+        raise ValueError("Stale report or missing fingerprint. Run scripts/coverage.py again.")
+    rows, harnesses = inventory()
+    expected = measured(rows, harnesses, report["completed"])
+    if report["requirements"] != expected or report["harnesses"] != len(harnesses):
+        raise ValueError("Report disagrees with the current requirement index")
+    files = report["files"]
+    modules = [metrics for name, metrics in files.items() if name != "total"]
+    if not modules:
+        raise ValueError("No source measurements")
+    for metrics in modules:
+        lines, kani, tests, either = (metrics[k] for k in ("lines", "kani", "integration", "either"))
+        if not (0 <= min(kani, tests) <= max(kani, tests) <= either <= min(lines, kani + tests)):
+            raise ValueError("Inconsistent line counts")
+        missing = metrics["unreached_by_kani"]
+        if len(missing) != lines - kani or missing != sorted(set(missing)):
+            raise ValueError("Inconsistent list of unreached lines")
+    for key in ("lines", "kani", "integration", "either"):
+        if sum(m[key] for m in modules) != files["total"][key]:
+            raise ValueError(f"Inconsistent total for {key}")
+    print(f"Matching inputs and inventory for {len(harnesses)} harnesses. No proofs run.")
+    print(report["toolchain"]["kani"])
+    print(report["toolchain"]["rustc"])
+    print(files["total"])
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", nargs="?", type=Path, const=OUTPUT / "summary.json",
+                        metavar="REPORT", help="check an existing report without running Kani")
+    args = parser.parse_args()
+    if args.check:
+        try:
+            check_report(args.check)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise SystemExit(f"Invalid coverage report: {exc}") from exc
+        return
     OUTPUT.mkdir(parents=True, exist_ok=True)
     (OUTPUT / "summary.json").unlink(missing_ok=True)
+    toolchain = {
+        "kani": run(os.getenv("KANI", "kani"), "--version").strip(),
+        "rustc": run("rustc", "-vV").strip(),
+    }
     before = fingerprint()
     rows, harnesses = inventory()
     with tempfile.TemporaryDirectory(dir=OUTPUT) as folder:
@@ -123,6 +167,7 @@ def main():
         raise RuntimeError("Measurement inputs changed during the run")
     evidence = measured(rows, harnesses, completed)
     report = {"inputs_sha256": before, "harnesses": len(completed),
+              "completed": completed, "toolchain": toolchain,
               "requirements": evidence, "files": {}}
     print(f"Requirement evidence ({evidence['total']} rules): "
           f"{evidence['direct']} direct, {evidence['partial']} partial, "

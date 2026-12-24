@@ -96,5 +96,5 @@ Unlinked harnesses can check additional implementation invariants.
 | TR-R06 | Partial | absolute_deadline one_legacy_retry | Simulated countdown through three ticks and deadline reuse during fallback. |
 | ED-01 | Direct | upstream_wire_query | Exact outgoing frame for every ID, type and 1–255 name bytes with EDNS enabled at the encoder. |
 | ED-02 | Partial | extended_code_and_fallback reject_named_opt option_framing | Placement and duplicate checks, options up to eight bytes. |
-| ED-03 | Partial | extended_code_and_fallback | Code composition. Excludes downstream use and storage. |
+| ED-03 | Partial | extended_code_and_fallback wire_address_with_opt | Code composition and wire admission of a root A reply with OPT. Excludes retry scheduling and cache mutation. |
 | ED-04 | Partial | extended_code_and_fallback one_legacy_retry | Fallback decision, attempt count and deadline preservation. Assumes the callback reports the decision correctly. |

@@ -77,3 +77,29 @@ fn option_framing() {
     let two = n == 8 && first == 0 && bytes[6] == 0 && bytes[7] == 0;
     assert_eq!(edns::valid_options(&bytes[..n]), n == 0 || one || two);
 }
+
+// An OPT extended error must never be mistaken for a successful A answer,
+// even when the base RCODE is zero and all other fields look correct.
+#[kani::proof]
+#[kani::unwind(2)]
+fn wire_address_with_opt() {
+    let flags: u16 = kani::any();
+    let [hi, lo] = flags.to_be_bytes();
+    let ttl: u32 = kani::any();
+    let [t, u, v, w] = ttl.to_be_bytes();
+    let [a, b, c, d]: [u8; 4] = kani::any();
+    let extended: u8 = kani::any();
+    let packet = [
+        0, 1, hi, lo, 0, 1, 0, 1, 0, 0, 0, 1, // Header
+        0, 0, 1, 0, 1, // Root IN A question
+        0, 0, 1, 0, 1, t, u, v, w, 0, 4, a, b, c, d, // Root IN A answer
+        0, 0, 41, 4, 208, extended, 0, 0, 0, 0, 0, // OPT
+    ];
+    let result = edns::parse_supported(&packet);
+    assert_eq!(result.is_some(), extended == 0);
+    if let Some(message) = result {
+        assert_eq!(message.header().flags.to_bits(), flags);
+        assert_eq!(message.as_wire().as_ptr(), packet.as_ptr());
+        assert_eq!(message.as_wire().len(), packet.len());
+    }
+}

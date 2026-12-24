@@ -38,6 +38,16 @@ decision and rejection of a single arbitrary one-byte owner label. For
 all byte strings through length eight, the option scanner accepts exactly
 the empty sequence, a complete single option or two zero-length options.
 
+The fourth [Kani harness](../proofs/edns.rs) checks ED-03 at the resolver's
+wire input. In a fixture with a root IN A question, a single root A answer
+and an empty OPT, vary every header flag word, extended code octet, address
+and TTL. Any nonzero extended code rejects the packet before classification.
+For a zero extended code the parser returns the original packet slice
+and preserves all header flags. The [A record proof](../proofs/records.rs)
+checks address and TTL decoding separately. Ordinary base errors remain
+the classifier's responsibility. These proofs exclude retry scheduling
+and cache mutation.
+
 [Loopback tests](../tests/edns.rs) exercise actual UDP and TCP exchanges,
 including a legacy retry, response sizes above 512, malformed options,
 a BADVERS response containing an A answer and preservation of OPT on TCP

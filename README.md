@@ -158,7 +158,7 @@ To run individual proofs, use the following commands.
 - `kani proofs/minimise.rs` checks bounded suffix selection.
 - `kani proofs/srv.rs` checks service fields, literal targets and retention.
 - `kani proofs/dname.rs` checks literal targets and bounded DNAME substitution.
-- `kani proofs/edns.rs` checks OPT fields, option lengths, extended response codes and fallback.
+- `kani proofs/edns.rs` checks OPT fields, option lengths, extended response codes, wire admission and fallback.
 - `kani proofs/special.rs` checks local name policy and private subnet boundaries.
 - `kani proofs/answer.rs` checks that retained records preserve their type and data within [documented bounds](specs/recursive-resolution.md#retaining-records).
 - `kani proofs/cache.rs` checks freshness, deadlines and capacity decisions.
@@ -178,7 +178,8 @@ command runs no proofs. The same check precedes the CI proof run.
 
 A complete local coverage run checks every harness against the index.
 The JSON report lists direct, partial and open rules separately and
-includes a fingerprint of the measured inputs. A partial rule may have
+includes the verified harness names, Kani and Rust versions, and a fingerprint of
+the measured inputs. A partial rule may have
 a single fixture or only a helper proof. Proof counts and line reach
 cannot tell us the percentage of DNS implemented correctly.
 
@@ -190,6 +191,12 @@ The report in `target/coverage/summary.json` counts executable lines in
 The denominator comes from the instrumented integration build. It excludes
 in-module tests and can omit code absent from those binaries. A line reached
 by a proof may still have behavior outside that proof's assertions or bounds.
+
+Run `python3 scripts/coverage.py --check` before quoting an existing
+measurement. Supply a JSON path after `--check` to inspect a saved report.
+This checks the current source fingerprint, completed harness inventory,
+requirement mapping and line totals. It runs no proofs and cannot establish
+the authenticity of an externally supplied report.
 
 ## Performance
 

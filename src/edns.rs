@@ -80,3 +80,10 @@ pub(crate) fn parse(packet: &[u8]) -> Result<(Message<'_>, Metadata), MessageErr
         message::parse_with_records(packet, |additional, rr| metadata.observe(additional, rr))?;
     Ok((message, metadata))
 }
+
+/// Reject extended errors before the resolver interprets the base RCODE.
+/// The transport handles legacy fallback before reaching this boundary.
+pub(crate) fn parse_supported(packet: &[u8]) -> Option<Message<'_>> {
+    let (message, metadata) = parse(packet).ok()?;
+    (metadata.code(message.header().flags.response_code) <= 15).then_some(message)
+}

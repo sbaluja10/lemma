@@ -439,12 +439,8 @@ impl<T: Exchange> Resolver<T> {
             return Err(ResolveError::ZoneUnavailable);
         }
         let step = match exchange {
-            Ok(packet) => edns::parse(&packet).ok().and_then(|(message, metadata)| {
-                if metadata.code(message.header().flags.response_code) > 15 {
-                    return None;
-                }
-                self.interpret(&message, asked, ty, &cut.zone)
-            }),
+            Ok(packet) => edns::parse_supported(&packet)
+                .and_then(|message| self.interpret(&message, asked, ty, &cut.zone)),
             Err(e) => {
                 if e.kind() == std::io::ErrorKind::TimedOut {
                     *last = ResolveError::Timeout;
