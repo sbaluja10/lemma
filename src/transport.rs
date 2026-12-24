@@ -243,20 +243,30 @@ fn attempt(ctx: &mut Attempt<'_>, use_edns: bool) -> Result<(Vec<u8>, bool), Exc
     } else {
         IpAddr::V6(Ipv6Addr::UNSPECIFIED)
     };
+    let local_error = |error: io::Error| match error.kind() {
+        ErrorKind::TimedOut => ExchangeError::Denied(Denied::Timeout),
+        _ => ExchangeError::Io(error),
+    };
     let (socket, id) = bind_query(local, deadline, || {
         getrandom::u32().map_err(|e| io::Error::other(e.to_string()))
-    })?;
+    })
+    .map_err(local_error)?;
     let mut storage = [0; FRAME_LEN];
     let frame = query_frame(&mut storage, id, name.as_wire(), qtype, use_edns);
-    remaining(deadline)?;
-    socket.connect(server)?;
+    remaining(deadline).map_err(local_error)?;
+    socket.connect(server).map_err(local_error)?;
     // A UDP send error spends the permit. Only reads and partial TCP
     // frame operations may retry under the same authorisation.
-    let sent = permit.send(|_, _, _, _, left| {
-        socket.set_write_timeout(Some(left))?;
-        remaining(deadline)?;
-        socket.send(&frame[2..])
-    })?;
+    let sent = permit
+        .send(|_, _, _, _, left| {
+            socket.set_write_timeout(Some(left))?;
+            remaining(deadline)?;
+            socket.send(&frame[2..])
+        })
+        .map_err(|error| match error {
+            ExchangeError::Io(e) => local_error(e),
+            other => other,
+        })?;
     if sent != frame.len() - 2 {
         return Err(io::Error::from(ErrorKind::WriteZero).into());
     }

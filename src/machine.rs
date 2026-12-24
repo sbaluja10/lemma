@@ -134,7 +134,13 @@ impl<T: Copy + Ord> Walk<T> {
         }
     }
 
-    /// Only timeouts and refusals count towards a delegation outage.
+    /// An expired local permit says nothing about the authority's availability.
+    pub fn local_timeout(&mut self) {
+        self.last = ResolveError::Timeout;
+        self.cut.reachability.record(false);
+    }
+
+    /// Only upstream timeouts and refusals count towards a delegation outage.
     pub fn observe(&mut self, timed_out: bool, refused: bool) -> bool {
         if timed_out {
             self.last = ResolveError::Timeout;

@@ -20,7 +20,7 @@ outcomes. It must never import the model. Exit nonzero on malformed input.
 Run `sh evals/limits/check.sh` for the supplied Rust adapter. It compiles
 the production component sources with the test clock. Child and resume
 events mark scope only. Resolver integration is checked in the recursive
-and hierarchy tests. Run `python3 evals/limits/mutate.py` to check five
+and hierarchy tests. Run `python3 evals/limits/mutate.py` to check six
 faults in temporary Rust copies, leaving the original sources untouched.
 
 ## Adapter protocol

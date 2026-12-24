@@ -1984,3 +1984,73 @@ fn work_is_shared_across_alias_and_parent_resumption() {
         assert_eq!(history.lock().unwrap().len(), expected_sends);
     }
 }
+
+#[test]
+fn local_attempt_expiry_cannot_mark_a_zone_unavailable() {
+    use lemma::transport::{Attempt, Denied, ExchangeError, Protocol};
+    struct Expired;
+    impl Exchange for Expired {
+        fn exchange(&self, attempt: &mut Attempt<'_>) -> Result<Vec<u8>, ExchangeError> {
+            if attempt.server().ip() != IpAddr::from(ROOT) {
+                // Expiry before issuing a permit gives no evidence about the server.
+                return Err(Denied::Timeout.into());
+            }
+            attempt
+                .issue(Protocol::Udp)?
+                .send(|_, q, ty, _, _| Ok(referral(q, ty, "example", "ns.example", &CHILD)))
+        }
+    }
+    let resolver = Resolver::new(
+        Config {
+            roots: vec![ROOT.into()],
+            allow_private: true,
+            ..Config::default()
+        },
+        Expired,
+    );
+    for host in ["one.example", "two.example"] {
+        assert_eq!(
+            resolver.resolve(&name(host), 1).unwrap_err(),
+            ResolveError::Timeout
+        );
+    }
+}
+
+#[test]
+fn address_resumption_uses_the_original_work_balance() {
+    // Enter, root, parent, suspend for NS, enter NS, root, resume, child.
+    for units in [7, 8] {
+        let history = Arc::new(Mutex::new(Vec::new()));
+        let transport = Network {
+            history: history.clone(),
+            respond: |server: IpAddr, q: &Name, ty: u16| {
+                if *q == name("ns.other") {
+                    address(q, &CHILD)
+                } else if server == IpAddr::from(ROOT) {
+                    referral(q, ty, "example", "ns.example", &PARENT)
+                } else if server == IpAddr::from(PARENT) {
+                    referral(q, ty, "sub.example", "ns.other", &OTHER)
+                } else {
+                    assert_eq!(server, IpAddr::from(CHILD));
+                    address(q, &OTHER)
+                }
+            },
+        };
+        let resolver = Resolver::new(
+            Config {
+                roots: vec![ROOT.into()],
+                max_work: units,
+                allow_private: true,
+                ..Config::default()
+            },
+            transport,
+        );
+        let result = resolver.resolve(&name("host.sub.example"), 1);
+        if units == 7 {
+            assert_eq!(result.unwrap_err(), ResolveError::Budget);
+        } else {
+            assert_eq!(result.unwrap().status, Status::Positive);
+        }
+        assert_eq!(history.lock().unwrap().len(), usize::from(units - 4));
+    }
+}

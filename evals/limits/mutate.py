@@ -14,6 +14,30 @@ FAULTS = [
 ]
 
 
+def reset_parent(root):
+    # Inject a reset only when the production driver resumes a suspended caller.
+    for file in ["Cargo.toml", "Cargo.lock"]:
+        shutil.copy(ROOT / file, root)
+    for folder in ["src", "tests"]:
+        shutil.copytree(ROOT / folder, root / folder, dirs_exist_ok=True)
+    test = "address_resumption_uses_the_original_work_balance"
+    command = ["cargo", "test", "--offline", "--locked", "--test", "recursive", "--", "--exact", test]
+    subprocess.run(command, cwd=root, check=True, capture_output=True)
+    driver = root / "src/limits/work.rs"
+    resolver = root / "src/resolver.rs"
+    driver.write_text(driver.read_text().replace("    fn expired(&self) -> bool;",
+        "    fn resuming(&self) -> bool;\n    fn expired(&self) -> bool;", 1)
+        .replace("        loop {", "        let initial = self.remaining;\n        loop {\n"
+                 "            if driver.resuming() { self.remaining = initial; }", 1))
+    resolver.write_text(resolver.read_text().replace("    fn expired(&self) -> bool {",
+        "    fn resuming(&self) -> bool { matches!(self.phase, Phase::Resume(_)) }\n"
+        "    fn expired(&self) -> bool {", 1))
+    result = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=60)
+    if not result.returncode or f"test {test} ... FAILED" not in result.stdout:
+        raise RuntimeError(result.stdout + result.stderr)
+    print("Rejected parent work reset")
+
+
 def run():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -34,6 +58,8 @@ def run():
             if result.returncode != 1 or ", event " not in result.stderr:
                 raise RuntimeError(f"Expected a trace mismatch for {change}: {result.stderr}")
             print(module, result.stderr.strip().splitlines()[-1])
+
+        reset_parent(root)
 
 
 if __name__ == "__main__":
