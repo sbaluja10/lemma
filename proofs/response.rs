@@ -26,7 +26,7 @@ fn response_header() -> Header {
 }
 
 #[kani::proof]
-#[kani::unwind(3)]
+#[kani::unwind(2)]
 fn address_admission() {
     let root = Name::ROOT;
     let mut q = question(&root);

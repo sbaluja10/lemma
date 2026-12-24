@@ -36,7 +36,10 @@ pub(crate) fn classify<'a>(
     let mut alias = None;
     let mut redirect = None;
     let mut direct_dname = false;
-    for rr in answers.filter(|rr| rr.class == 1) {
+    for rr in answers {
+        if rr.class != 1 {
+            continue;
+        }
         let exact = matches(rr.owner, name);
         if let Rdata::Dname(target) = rr.data {
             if exact {
@@ -104,7 +107,10 @@ pub(crate) fn classify<'a>(
     }
     let mut negative = None;
     let mut has_ns = false;
-    for rr in authorities.filter(|rr| rr.class == 1) {
+    for rr in authorities {
+        if rr.class != 1 {
+            continue;
+        }
         has_ns |= matches!(rr.data, Rdata::Ns(_));
         // An alias response may include negative evidence for its target.
         // Resolve that target independently in its own zone.
