@@ -69,7 +69,8 @@ A complete delegated address set that fails to respond stops ancestor
 retries and returns `ZoneUnavailable`. Within
 one resolution a destination is tried once per name and type. The shared
 budget can still run out before all alternatives are reached. The library
-supports optional [EDNS(0)](edns.md). DNSSEC validation, DNAME synthesis
+supports optional [EDNS(0)](edns.md) and [QNAME minimisation](qname-minimisation.md).
+DNSSEC validation, DNAME synthesis
 and zone transfers remain outside its scope.
 Running a public recursive service requires additional protections.
 

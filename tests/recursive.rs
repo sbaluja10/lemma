@@ -39,6 +39,13 @@ fn setup<F: Fn(IpAddr, &Name, u16) -> Vec<u8> + Sync + Send>(
     respond: F,
     budget: u16,
 ) -> (Resolver<Network<F>>, History) {
+    setup_with(respond, budget, false)
+}
+fn setup_with<F: Fn(IpAddr, &Name, u16) -> Vec<u8> + Sync + Send>(
+    respond: F,
+    budget: u16,
+    minimise_qname: bool,
+) -> (Resolver<Network<F>>, History) {
     let history = History::default();
     let transport = Network {
         history: history.clone(),
@@ -49,6 +56,7 @@ fn setup<F: Fn(IpAddr, &Name, u16) -> Vec<u8> + Sync + Send>(
         allow_private: true,
         forward_private_zones: true,
         max_exchanges: budget,
+        minimise_qname,
         ..Config::default()
     };
     (Resolver::new(config, transport), history)
@@ -1010,4 +1018,156 @@ fn zone_outages_require_a_complete_unresponsive_set_and_expire() {
         ResolveError::ZoneUnavailable
     );
     assert_eq!(calls.load(Ordering::Relaxed), 8);
+}
+
+#[test]
+fn minimisation_hides_labels_and_ignores_intermediate_aliases() {
+    let (resolver, history) = setup_with(
+        |server, q, ty| {
+            if server == IpAddr::from(ROOT) {
+                return referral(q, ty, "test", "ns.test", &PARENT);
+            }
+            if server == IpAddr::from(PARENT) {
+                return referral(q, ty, "child.test", "ns.child.test", &CHILD);
+            }
+            assert_eq!(server, IpAddr::from(CHILD));
+            if *q == name("branch.child.test") {
+                let target = name("other.example");
+                return reply(
+                    q,
+                    ty,
+                    true,
+                    0,
+                    &[rr(q, Rdata::Cname((&target).into()))],
+                    &[],
+                    &[],
+                );
+            }
+            reply(q, ty, true, 0, &[rr(q, Rdata::Aaaa(&[7; 16]))], &[], &[])
+        },
+        4,
+        true,
+    );
+    let host = name("secret.branch.child.test");
+    let answer = resolver.resolve(&host, 28).unwrap();
+    assert_eq!(answer.canonical_name, host);
+    assert_eq!(answer.addresses().next(), Some(IpAddr::from([7; 16])));
+    assert_eq!(
+        *history.lock().unwrap(),
+        [
+            (ROOT.into(), name("test"), 1),
+            (PARENT.into(), name("child.test"), 1),
+            (CHILD.into(), name("branch.child.test"), 1),
+            (CHILD.into(), name("secret.branch.child.test"), 28)
+        ]
+    );
+}
+
+#[test]
+fn minimisation_reuses_an_apex_answer_only_for_the_matching_target() {
+    let (resolver, history) = setup_with(
+        |_, q, ty| {
+            if *q == name("example") {
+                return address(q, &CHILD);
+            }
+            let target = name("example");
+            reply(
+                q,
+                ty,
+                true,
+                0,
+                &[rr(q, Rdata::Cname((&target).into()))],
+                &[],
+                &[],
+            )
+        },
+        2,
+        true,
+    );
+    let a = resolver.resolve(&name("alias.example"), 1).unwrap();
+    assert_eq!(a.canonical_name, name("example"));
+    assert_eq!(a.addresses().next(), Some(IpAddr::from(CHILD)));
+    assert_eq!(history.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn minimisation_limits_deep_names_and_shares_the_original_budget() {
+    let host = Name::from_labels(std::iter::repeat_n(&b"x"[..], 127)).unwrap();
+    for limit in [9, 10] {
+        let (resolver, history) = setup_with(
+            |_, q, ty| {
+                if ty == 1 {
+                    reply(q, ty, true, 3, &[], &[], &[])
+                } else {
+                    reply(q, ty, true, 0, &[rr(q, Rdata::Aaaa(&[7; 16]))], &[], &[])
+                }
+            },
+            limit,
+            true,
+        );
+        let result = resolver.resolve(&host, 28);
+        if limit == 9 {
+            assert_eq!(result.unwrap_err(), ResolveError::Budget)
+        } else {
+            assert_eq!(result.unwrap().status, Status::Positive)
+        }
+        let asked: Vec<_> = history
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, n, t)| (n.labels().count(), *t))
+            .collect();
+        assert_eq!(
+            asked,
+            &[
+                (1, 1),
+                (2, 1),
+                (3, 1),
+                (4, 1),
+                (24, 1),
+                (44, 1),
+                (64, 1),
+                (85, 1),
+                (106, 1),
+                (127, 28)
+            ][..usize::from(limit)]
+        );
+    }
+}
+
+#[test]
+fn minimisation_restores_the_parents_disclosure_level_on_fallback() {
+    let history = History::default();
+    let transport = Network {
+        history: history.clone(),
+        respond: |server: IpAddr, q: &Name, ty: u16| {
+            if server == IpAddr::from(ROOT) {
+                return referral(q, ty, "example", "ns.example", &PARENT);
+            }
+            if server == IpAddr::from(PARENT) && q.labels().count() < 5 {
+                return reply(q, ty, true, 0, &[], &[], &[]);
+            }
+            reply(q, ty, false, 2, &[], &[], &[])
+        },
+    };
+    let resolver = Resolver::new(
+        Config {
+            roots: vec![ROOT.into(), OTHER.into()],
+            allow_private: true,
+            minimise_qname: true,
+            ..Config::default()
+        },
+        transport,
+    );
+    let host = name("a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.example");
+    assert_eq!(
+        resolver.resolve(&host, 28).unwrap_err(),
+        ResolveError::NoNameserver
+    );
+    let path = history.lock().unwrap();
+    assert_eq!(path.first().unwrap(), &(ROOT.into(), name("example"), 1));
+    assert!(path
+        .iter()
+        .any(|(ip, q, _)| *ip == IpAddr::from(PARENT) && q.labels().count() > 4));
+    assert_eq!(path.last().unwrap(), &(OTHER.into(), name("example"), 1));
 }

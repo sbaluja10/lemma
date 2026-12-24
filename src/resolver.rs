@@ -3,14 +3,14 @@ use crate::routes::Routes;
 use crate::{
     answer::own,
     cache::Cache,
-    edns, policy,
+    edns, minimise, policy,
     response::{classify, Decision},
     roots,
     special::{self, Local},
     transport::{DnsTransport, Exchange},
     Answer, Message, Name, Rdata, Status, Value,
 };
-use std::collections::HashSet;
+use std::collections::{hash_map::Entry, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -33,6 +33,8 @@ pub struct Config {
     pub allow_private: bool,
     /// Ask configured roots about .test and RFC 1918 reverse zones on private networks.
     pub forward_private_zones: bool,
+    /// Discover delegation points with bounded, shorter A questions first.
+    pub minimise_qname: bool,
 }
 
 impl Default for Config {
@@ -46,6 +48,7 @@ impl Default for Config {
             cache_capacity: 1024,
             allow_private: false,
             forward_private_zones: false,
+            minimise_qname: false,
         }
     }
 }
@@ -101,20 +104,31 @@ struct Work {
     deadline: Instant,
     remaining: u16,
     active: Vec<(Name, u16)>,
-    attempts: HashSet<(Name, u16, IpAddr)>,
+    // Failed attempts stay empty. Successful A probes can be replayed
+    // within this resolution, but only under the same authority.
+    attempts: HashMap<(Name, u16, IpAddr), Option<Box<ProbeResult>>>,
 }
 
+struct ProbeResult {
+    zone: Name,
+    step: Step,
+}
+
+#[derive(Clone)]
 enum Step {
     Done(Box<Answer>),
     Alias(Box<Name>, Instant),
     Delegate(Box<Delegation>),
 }
 
+#[derive(Clone)]
 struct Delegation {
     zone: Name,
     servers: Vec<IpAddr>,
     external: Vec<(Name, u16)>,
     reachability: policy::Reachability,
+    seen: usize,
+    round: usize,
     expires: Option<Instant>,
 }
 
@@ -162,7 +176,7 @@ impl<T: Exchange> Resolver<T> {
                     deadline,
                     remaining: self.config.max_exchanges,
                     active: Vec::new(),
-                    attempts: HashSet::new(),
+                    attempts: HashMap::new(),
                 };
                 let answer = self.search(name, qtype, Purpose::Client, &mut work)?;
                 let expires = answer.expires;
@@ -216,6 +230,8 @@ impl<T: Exchange> Resolver<T> {
             servers: self.config.roots.clone(),
             external: Vec::new(),
             reachability: policy::Reachability::default(),
+            seen: 0,
+            round: 0,
             expires: None,
         };
         let start = self.rotation.fetch_add(1, Ordering::Relaxed) % root.servers.len();
@@ -230,6 +246,8 @@ impl<T: Exchange> Resolver<T> {
                 servers: vec![route.server.ok_or(ResolveError::ZoneUnavailable)?],
                 external: Vec::new(),
                 reachability: policy::Reachability::default(),
+                seen: 0,
+                round: 0,
                 expires: None,
             }
         } else {
@@ -240,9 +258,6 @@ impl<T: Exchange> Resolver<T> {
             let now = Instant::now();
             if now >= work.deadline {
                 return Err(ResolveError::Timeout);
-            }
-            if work.remaining == 0 {
-                return Err(ResolveError::Budget);
             }
             let Some(server) = cut.servers.pop() else {
                 if let Some((ns, ty)) = cut.external.pop() {
@@ -273,37 +288,42 @@ impl<T: Exchange> Resolver<T> {
                 }
                 return Err(last);
             };
-            // Do not repeat the same failed destination under another NS name.
-            if !work.attempts.insert((name.clone(), qtype, server)) {
-                hint = None;
-                cut.reachability.record(false);
-                continue;
-            }
-            if !policy::charge(&mut work.remaining) {
-                return Err(ResolveError::Budget);
-            }
-            let deadline = now + self.config.attempt_timeout.min(work.deadline - now);
-            let address = SocketAddr::new(server, self.config.port);
-            let exchange = self.transport.exchange(address, name, qtype, deadline);
-            let unresponsive = matches!(&exchange, Err(e) if matches!(
-                e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::ConnectionRefused
-            ));
-            if cut.reachability.record(unresponsive) {
-                self.routes.unavailable(&cut.zone);
-                return Err(ResolveError::ZoneUnavailable);
-            }
-            let step = match exchange {
-                Ok(packet) => edns::parse(&packet).ok().and_then(|(message, metadata)| {
-                    if metadata.code(message.header().flags.response_code) > 15 {
-                        return None;
+            let probe = if self.config.minimise_qname {
+                minimise::probe(name, &cut.zone, cut.seen, cut.round)
+            } else {
+                None
+            };
+            let (asked, ty) = match &probe {
+                Some((suffix, _)) => (suffix, 1),
+                None => (name, qtype),
+            };
+            let step = match work.attempts.entry((asked.clone(), ty, server)) {
+                Entry::Occupied(prior) => {
+                    cut.reachability.record(false);
+                    let Some(saved) = prior.get().as_ref().filter(|p| p.zone == cut.zone) else {
+                        hint = None;
+                        continue;
+                    };
+                    Some(saved.step.clone())
+                }
+                Entry::Vacant(entry) => {
+                    if !policy::charge(&mut work.remaining) {
+                        return Err(ResolveError::Budget);
                     }
-                    self.interpret(&message, name, qtype, &cut.zone)
-                }),
-                Err(e) => {
-                    if e.kind() == std::io::ErrorKind::TimedOut {
-                        last = ResolveError::Timeout;
-                    }
-                    None
+                    let deadline = now + self.config.attempt_timeout.min(work.deadline - now);
+                    let step = self.request(&mut cut, server, asked, ty, deadline, &mut last)?;
+                    let saved = if probe.is_some() {
+                        step.as_ref().map(|s| {
+                            Box::new(ProbeResult {
+                                zone: cut.zone.clone(),
+                                step: s.clone(),
+                            })
+                        })
+                    } else {
+                        None
+                    };
+                    entry.insert(saved);
+                    step
                 }
             };
             // Only the initial candidate can be a cached hint. Retire it
@@ -317,6 +337,16 @@ impl<T: Exchange> Resolver<T> {
                 return Err(ResolveError::Timeout);
             }
             let Some(step) = step else { continue };
+            if let Some((_, seen)) = probe {
+                if !matches!(step, Step::Delegate(_)) {
+                    cut.round += 1;
+                    // An intermediate answer says nothing about the final
+                    // RRset. Never chase its CNAME or infer descendant NXDOMAIN.
+                    cut.seen = seen;
+                    cut.servers.push(server);
+                    continue;
+                }
+            }
             // RFC 2181 §10.3. An NS target cannot be an alias. Do not
             // query its destination or use this reply to seed the route cache.
             if purpose == Purpose::Nameserver && matches!(step, Step::Alias(..)) {
@@ -333,7 +363,9 @@ impl<T: Exchange> Resolver<T> {
                     answer.followed_alias = true;
                     return Ok(answer);
                 }
-                Step::Delegate(child) => {
+                Step::Delegate(mut child) => {
+                    // A fallback parent keeps its original disclosure level.
+                    child.round = cut.round + usize::from(probe.is_some());
                     if !cut.servers.is_empty() || !cut.external.is_empty() {
                         parents.push(cut)
                     }
@@ -343,6 +375,41 @@ impl<T: Exchange> Resolver<T> {
             }
         }
     }
+    fn request(
+        &self,
+        cut: &mut Delegation,
+        server: IpAddr,
+        asked: &Name,
+        ty: u16,
+        deadline: Instant,
+        last: &mut ResolveError,
+    ) -> Result<Option<Step>, ResolveError> {
+        let address = SocketAddr::new(server, self.config.port);
+        let exchange = self.transport.exchange(address, asked, ty, deadline);
+        let unresponsive = matches!(&exchange, Err(e) if matches!(
+            e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::ConnectionRefused
+        ));
+        if cut.reachability.record(unresponsive) {
+            self.routes.unavailable(&cut.zone);
+            return Err(ResolveError::ZoneUnavailable);
+        }
+        let step = match exchange {
+            Ok(packet) => edns::parse(&packet).ok().and_then(|(message, metadata)| {
+                if metadata.code(message.header().flags.response_code) > 15 {
+                    return None;
+                }
+                self.interpret(&message, asked, ty, &cut.zone)
+            }),
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::TimedOut {
+                    *last = ResolveError::Timeout;
+                }
+                None
+            }
+        };
+        Ok(step)
+    }
+
     /// True when this address is present after admission, including duplicates.
     fn add_server(&self, servers: &mut Vec<IpAddr>, ip: IpAddr) -> bool {
         if !self.config.allow_private && !policy::public(ip) {
@@ -459,6 +526,8 @@ impl<T: Exchange> Resolver<T> {
         servers.reverse();
         Some(Delegation {
             reachability,
+            seen: 0,
+            round: 0,
             zone,
             servers,
             external,

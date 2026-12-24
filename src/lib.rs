@@ -3,6 +3,8 @@ mod base_rcode;
 mod edns;
 mod flags;
 mod message;
+#[cfg(not(kani))]
+mod minimise;
 mod name;
 mod opcode;
 mod writer;

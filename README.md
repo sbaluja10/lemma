@@ -34,6 +34,8 @@ DNSSEC or implement encrypted transport or a listening DNS service.
 For [EDNS(0)](specs/edns.md), use
 `Resolver::new(lemma::Config::default(), lemma::transport::EdnsTransport)`
 or run `cargo run --release --example resolve -- --edns example.org A`.
+Enable [bounded QNAME minimisation](specs/qname-minimisation.md) with
+`Config::minimise_qname` or the example's `--minimise` option.
 Use a separate network policy to limit reachable destinations.
 
 [Special-use names](specs/special-use-names.md) including `localhost`,
@@ -142,6 +144,7 @@ To run individual proofs, use the following commands.
 - `kani proofs/message.rs` checks [message properties and bounds](specs/dns-message.md#verification-evidence).
 - `kani proofs/resolution.rs` checks TTLs, work accounting, response decisions and selected zone boundaries.
 - `kani proofs/response.rs` checks [classification of parsed sections](specs/recursive-resolution.md#classifying-parsed-sections).
+- `kani proofs/minimise.rs` checks bounded suffix selection.
 - `kani proofs/edns.rs` checks OPT fields, option lengths, extended response codes and fallback.
 - `kani proofs/special.rs` checks local name policy and private subnet boundaries.
 - `kani proofs/answer.rs` checks that retained records preserve their type and data within [documented bounds](specs/recursive-resolution.md#retaining-records).

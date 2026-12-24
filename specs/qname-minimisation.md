@@ -1,0 +1,51 @@
+# Bounded QNAME minimisation
+
+Set `Config::minimise_qname` to reduce the name information sent to
+upstream servers. It is disabled by default. The option works with
+classic DNS and EDNS(0). The example accepts `--minimise`.
+
+## Resolution rules
+
+- QM-01. Begin with the closest eligible cached delegation. For DS, omit
+  the exact child cut. For intermediate questions send only a whole-label
+  suffix with type A, independent of the requested type. See
+  [RFC 9156 §§2.1–2.2](https://www.rfc-editor.org/rfc/rfc9156#section-2.1).
+- QM-02. Expose one additional label per step for the first four steps.
+  Then divide the hidden labels across the remaining steps, putting any
+  larger groups last. A forward path reaches the requested name in at
+  most ten steps when each delegation advances as far as the probe.
+  After nine successful probes use the original question. Every actual
+  request, including fallback and dependencies, consumes the shared
+  exchange budget. See [RFC 9156 §2.3](https://www.rfc-editor.org/rfc/rfc9156#section-2.3).
+- QM-03. Check referrals against the probe's name and current authority.
+  On an authoritative non-referral, advance within the same zone. Do not
+  follow intermediate CNAMEs or infer descendant NXDOMAIN. An alternate
+  parent starts at its own prior disclosure level. See
+  [RFC 9156 §3](https://www.rfc-editor.org/rfc/rfc9156#section-3).
+- QM-04. Within one resolution, reuse a successful probe only for its
+  name, type, destination and authority. Preserve the original absolute
+  expiry. Do not publish probe answers to the shared answer cache.
+
+For an AAAA lookup of `secret.branch.child.example.`, the root can see
+`example. A`, the next parent `child.example. A`, and the child
+`branch.child.example. A` before the original question. Actual progress
+depends on returned delegations and cache hits.
+
+This is a bounded variation of the RFC algorithm. When the next suffix
+is the full name, Lemma immediately sends the original type. A parent
+may therefore see the original question for a child apex. Lemma does
+not issue a separate full-name A probe to hide the type, reuse arbitrary
+cached intermediate RRsets or implement DNAME substitution. Minimisation
+does not authenticate or encrypt queries.
+
+## Evidence
+
+[Minimisation harnesses](../proofs/minimise.rs) check that label counts
+advance without overflow, that a ten-step schedule reaches the full
+name for all DNS label counts, and that a binary two-byte label remains
+intact in a three-label fixture. These checks assume valid names.
+
+[Scripted tests](../tests/recursive.rs) check the actual upstream trace,
+including an intermediate alias, reuse of a matching probe, restoration
+of the parent's disclosure level after failure, and a maximum-length
+name with budgets immediately below and at the ten-step bound.

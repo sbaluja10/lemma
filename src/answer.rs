@@ -11,7 +11,7 @@ pub enum Status {
 }
 
 /// An IN record's data, independent of the original packet and compression offsets.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Value {
     A(Ipv4Addr),
     Aaaa(Ipv6Addr),
@@ -31,7 +31,7 @@ pub enum Value {
     },
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ZoneInfo {
     pub mname: Name,
     pub rname: Name,
@@ -42,7 +42,7 @@ pub struct ZoneInfo {
     pub minimum: u32,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Answer {
     pub canonical_name: Name,
     pub status: Status,
