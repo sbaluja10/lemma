@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+export PATH=/bin:/sbin:/usr/sbin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+exec </dev/hvc0 >/dev/hvc0 2>&1
+stty raw -echo
+while read module; do insmod "/$module"; done </modules
+ip link set lo up
+ip link set eth0 up
+if grep -q role=0 /proc/cmdline; then
+    ip addr add 10.0.0.1/24 dev eth0
+    exec /probe serve
+fi
+ip addr add 10.0.0.2/24 dev eth0
+ip addr add 10.0.0.3/24 dev eth0
+echo 'nameserver 10.0.0.1
+options timeout:1 attempts:1' >/etc/resolv.conf
+exec /probe test
