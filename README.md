@@ -33,6 +33,11 @@ NXDOMAIN and NODATA are distinct outcomes. This library does not validate
 DNSSEC or implement EDNS, encrypted transport or a listening DNS service.
 Use a separate network policy to limit reachable destinations.
 
+[Special-use names](specs/special-use-names.md) including `localhost`,
+`.onion`, `.invalid`, `.test` and RFC 1918 reverse zones are handled locally
+by default. Private DNS deployments can opt into forwarding `.test` and
+private reverse queries with `Config::forward_private_zones`.
+
 The [message codec](specs/dns-message.md), [header](specs/dns-header.md)
 and [name](specs/dns-names.md) APIs are also available separately.
 
@@ -134,6 +139,7 @@ To run individual proofs, use the following commands.
 - `kani proofs/message.rs` checks [message properties and bounds](specs/dns-message.md#verification-evidence).
 - `kani proofs/resolution.rs` checks TTLs, work accounting, response decisions and selected zone boundaries.
 - `kani proofs/response.rs` checks [classification of parsed sections](specs/recursive-resolution.md#classifying-parsed-sections).
+- `kani proofs/special.rs` checks local name policy and private subnet boundaries.
 - `kani proofs/answer.rs` checks that retained records preserve their type and data within [documented bounds](specs/recursive-resolution.md#retaining-records).
 - `kani proofs/cache.rs` checks freshness, deadlines and capacity decisions.
 - `kani proofs/transport.rs` checks ID and port selection, root questions and single-byte label UDP decisions.

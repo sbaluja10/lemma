@@ -46,6 +46,7 @@ fn setup<F: Fn(IpAddr, &Name, u16) -> Vec<u8> + Sync + Send>(
     let config = Config {
         roots: vec![ROOT.into()],
         allow_private: true,
+        forward_private_zones: true,
         max_exchanges: budget,
         ..Config::default()
     };
@@ -306,6 +307,7 @@ fn fallback_to_second_parent_after_dead_glue() {
         Config {
             roots: vec![ROOT.into(), OTHER.into()],
             allow_private: true,
+            forward_private_zones: true,
             ..Config::default()
         },
         transport,
@@ -514,4 +516,124 @@ fn delegation_then_truncated_udp_then_tcp_then_cache_hit() {
         .unwrap();
     stream.write_all(&answer).unwrap();
     client.join().unwrap();
+}
+
+#[test]
+fn local_answers_never_reach_a_root_even_with_cache_disabled() {
+    let resolver = Resolver::new(
+        Config {
+            cache_capacity: 0,
+            ..Config::default()
+        },
+        Network {
+            history: History::default(),
+            respond: |_: IpAddr, _: &Name, _: u16| -> Vec<u8> {
+                panic!("local name escaped to DNS")
+            },
+        },
+    );
+    for text in [
+        "test",
+        "x.Test",
+        "x.onion",
+        "invalid",
+        "one.two.INVALID",
+        "10.in-addr.arpa",
+        "9.8.7.10.IN-ADDR.ARPA",
+        "1.0.16.172.in-addr.arpa",
+        "31.172.in-addr.arpa",
+        "1.2.168.192.in-addr.arpa",
+    ] {
+        assert_eq!(
+            resolver.resolve(&name(text), 12).unwrap().status,
+            Status::NxDomain
+        );
+    }
+    let host = name("foo.LocalHost");
+    for (ty, ip) in [(1, "127.0.0.1"), (28, "::1")] {
+        let a = resolver.resolve(&host, ty).unwrap();
+        assert_eq!(a.canonical_name, host);
+        assert_eq!(
+            a.addresses().collect::<Vec<_>>(),
+            [ip.parse::<IpAddr>().unwrap()]
+        );
+        assert!(a.remaining().is_zero());
+    }
+    assert_eq!(resolver.resolve(&host, 15).unwrap().status, Status::NoData);
+}
+
+#[test]
+fn reserved_names_cannot_escape_via_aliases_or_nameserver_glue() {
+    let (resolver, history) = setup(
+        |_, q, ty| {
+            if *q == name("alias.example") {
+                let target = name("secret.onion");
+                reply(
+                    q,
+                    ty,
+                    true,
+                    0,
+                    &[rr(q, Rdata::Cname((&target).into()))],
+                    &[],
+                    &[],
+                )
+            } else if *q == name("ns.example") {
+                referral(q, ty, "example", "ns.localhost", &CHILD)
+            } else {
+                panic!("reserved dependency reached an upstream")
+            }
+        },
+        4,
+    );
+    let a = resolver.resolve(&name("alias.example"), 1).unwrap();
+    assert_eq!(a.status, Status::NxDomain);
+    assert_eq!(a.canonical_name, name("secret.onion"));
+    assert_eq!(
+        resolver.resolve(&name("ns.example"), 1).unwrap_err(),
+        ResolveError::NoNameserver
+    );
+    assert_eq!(history.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn private_reverse_override_is_narrow_and_uses_whole_labels() {
+    for forward in [false, true] {
+        let history = History::default();
+        let resolver = Resolver::new(
+            Config {
+                forward_private_zones: forward,
+                ..Config::default()
+            },
+            Network {
+                history: history.clone(),
+                respond: |_: IpAddr, q: &Name, _: u16| address(q, &OTHER),
+            },
+        );
+        for q in ["10.in-addr.arpa", "private.test"] {
+            let expected = if forward {
+                Status::Positive
+            } else {
+                Status::NxDomain
+            };
+            assert_eq!(resolver.resolve(&name(q), 1).unwrap().status, expected);
+        }
+        for q in [
+            "notlocalhost",
+            "test.example",
+            "15.172.in-addr.arpa",
+            "32.172.in-addr.arpa",
+            "10.in-addr.arpa.example",
+        ] {
+            assert_eq!(
+                resolver.resolve(&name(q), 1).unwrap().status,
+                Status::Positive
+            );
+        }
+        let binary = Name::from_labels([&b"foo.onion"[..]]).unwrap();
+        assert_eq!(
+            resolver.resolve(&binary, 1).unwrap().status,
+            Status::Positive
+        );
+        assert_eq!(history.lock().unwrap().len(), if forward { 8 } else { 6 });
+    }
 }

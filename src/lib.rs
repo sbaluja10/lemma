@@ -124,6 +124,8 @@ mod roots;
 #[cfg(not(kani))]
 mod routes;
 #[cfg(not(kani))]
+mod special;
+#[cfg(not(kani))]
 pub mod transport;
 #[cfg(not(kani))]
 pub use answer::{Answer, Status, Value, ZoneInfo};

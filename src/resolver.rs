@@ -6,11 +6,12 @@ use crate::{
     parse_message, policy,
     response::{classify, Decision},
     roots,
+    special::{self, Local},
     transport::{DnsTransport, Exchange},
-    Answer, Message, Name, Rdata, Status,
+    Answer, Message, Name, Rdata, Status, Value,
 };
 use std::collections::HashSet;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -30,6 +31,8 @@ pub struct Config {
     pub cache_capacity: usize,
     /// Permit learned non-public destinations only on trusted private DNS networks.
     pub allow_private: bool,
+    /// Ask configured roots about .test and RFC 1918 reverse zones on private networks.
+    pub forward_private_zones: bool,
 }
 
 impl Default for Config {
@@ -42,6 +45,7 @@ impl Default for Config {
             max_exchanges: 64,
             cache_capacity: 1024,
             allow_private: false,
+            forward_private_zones: false,
         }
     }
 }
@@ -160,6 +164,21 @@ impl<T: Exchange> Resolver<T> {
         qtype: u16,
         work: &mut Work,
     ) -> Result<Box<Answer>, ResolveError> {
+        if let Some(local) = special::lookup(name, qtype, self.config.forward_private_zones) {
+            let (status, records) = match local {
+                Local::LoopbackV4 => (Status::Positive, vec![Value::A(Ipv4Addr::LOCALHOST)]),
+                Local::LoopbackV6 => (Status::Positive, vec![Value::Aaaa(Ipv6Addr::LOCALHOST)]),
+                Local::NoData => (Status::NoData, vec![]),
+                Local::NxDomain => (Status::NxDomain, vec![]),
+            };
+            return Ok(Box::new(Answer {
+                canonical_name: name.clone(),
+                status,
+                records: records.into_boxed_slice(),
+                expires: Instant::now(),
+                followed_alias: false,
+            }));
+        }
         if work.active.iter().any(|(n, t)| *t == qtype && n == name) {
             return Err(ResolveError::Cycle);
         }
@@ -335,7 +354,11 @@ impl<T: Exchange> Resolver<T> {
             ttl = ttl.min(policy::ttl(rr.ttl));
             child = Some(owner);
             let target = own(ns);
-            if targets.len() < MAX_SERVERS && !targets.contains(&target) {
+            // Never let an NS name bypass local policy via supplied glue.
+            if targets.len() < MAX_SERVERS
+                && special::lookup(&target, 1, self.config.forward_private_zones).is_none()
+                && !targets.contains(&target)
+            {
                 targets.push(target)
             }
         }
