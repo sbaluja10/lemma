@@ -57,6 +57,20 @@ The [Kani harnesses](../proofs/transport.rs) cover the following properties.
   random source. Socket binding and NAT behavior are outside this proof.
 - TR-R03. For every byte string up to 17 bytes, matching a root question
   agrees with an independent wire predicate for arbitrary IDs and types.
+- TR-R03. For every expanded name length from 1 to 255 and arbitrary
+  packets through 271 bytes, the field check requires the exact ID,
+  header flags covered by the contract, question count, type, class and
+  sufficient bytes. It returns the exact candidate name slice and TC bit.
+  A separate check varies every octet of two 63-byte labels and compares
+  matching with an independent ASCII fold. These checks leave arbitrary
+  multi-label case comparisons outside the proof.
+- TR-R04–05. For two root A datagrams followed by timeout, vary ID match,
+  TC, validation success and the legacy retry signal for each UDP reply
+  and a possible TCP reply. The first matching TC triggers one TCP attempt
+  even if the datagram body would fail validation. An earlier accepted
+  answer ends the transaction. The proof checks the resulting bytes,
+  timeout, TCP EOF, rejection of invalid TCP data and receive buffer size.
+  It assumes the socket and body-validation callbacks supply these outcomes.
 - TR-R03–04. For questions with a single one-byte label and replies up
   to 20 bytes, UDP ignores exactly the mismatches and requests TCP exactly
   for matching replies with TC set. This decision precedes body validation.

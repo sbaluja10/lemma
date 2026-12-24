@@ -28,6 +28,18 @@ const IN: u16 = 1;
 // The only question is the first name in the packet, so there is no prior
 // suffix to compress against. Match before walking any untrusted RR sections.
 pub(crate) fn matches_question(packet: &[u8], id: u16, name: &Name, qtype: u16) -> Option<Header> {
+    let wire = name.as_wire();
+    let (header, received) = question_fields(packet, id, wire.len(), qtype)?;
+    // Length octets are <= 63, outside the ASCII letter ranges.
+    received.eq_ignore_ascii_case(wire).then_some(header)
+}
+
+pub(crate) fn question_fields(
+    packet: &[u8],
+    id: u16,
+    name_len: usize,
+    qtype: u16,
+) -> Option<(Header, &[u8])> {
     let header = parse_header(packet).ok()?;
     let flags = header.flags;
     if header.id != id
@@ -39,17 +51,13 @@ pub(crate) fn matches_question(packet: &[u8], id: u16, name: &Name, qtype: u16) 
     {
         return None;
     }
-    let end = HEADER_LEN + name.as_wire().len();
-    // Length octets are <= 63, outside the ASCII letter ranges.
-    if !packet
-        .get(HEADER_LEN..end)?
-        .eq_ignore_ascii_case(name.as_wire())
-        || packet.get(end..end + 2)? != qtype.to_be_bytes()
+    let end = HEADER_LEN + name_len;
+    if packet.get(end..end + 2)? != qtype.to_be_bytes()
         || packet.get(end + 2..end + 4)? != IN.to_be_bytes()
     {
         return None;
     }
-    Some(header)
+    Some((header, &packet[HEADER_LEN..end]))
 }
 
 pub(crate) enum UdpAction {
@@ -272,21 +280,47 @@ fn attempt(
             edns::Reply::Accept => Ok(false),
         }
     };
+    let reply = receive_response(
+        id,
+        name,
+        qtype,
+        use_edns,
+        |buf| {
+            timed(deadline, |left| {
+                socket.set_read_timeout(Some(left))?;
+                socket.recv(buf)
+            })
+        },
+        || tcp(server, frame, deadline),
+        validate,
+    )?;
+    remaining(deadline)?;
+    Ok(reply)
+}
+
+// The receive callback follows UdpSocket::recv. Invalid UDP data can be
+// ignored until the deadline. A TCP retry ends the transaction either way.
+pub(crate) fn receive_response(
+    id: u16,
+    name: &Name,
+    qtype: u16,
+    use_edns: bool,
+    mut receive: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    retry_tcp: impl FnOnce() -> io::Result<Vec<u8>>,
+    validate: impl Fn(&[u8]) -> io::Result<bool>,
+) -> io::Result<(Vec<u8>, bool)> {
     // RFC 1035 §4.2.1 and RFC 6891 §6.2.3. One spare byte distinguishes
     // exact-fit datagrams from oversized messages truncated by recv().
     let limit = udp_limit(use_edns);
-    let mut buf = [0; edns::PAYLOAD as usize + 1];
+    let mut buf = [0; crate::edns::PAYLOAD as usize + 1];
     loop {
-        let n = timed(deadline, |left| {
-            socket.set_read_timeout(Some(left))?;
-            socket.recv(&mut buf[..=limit])
-        })?;
+        let n = receive(&mut buf[..=limit])?;
         let packet = &buf[..n];
         match udp_action(packet, limit, id, name, qtype) {
             UdpAction::Ignore => continue,
             UdpAction::Validate => {}
             UdpAction::RetryTcp => {
-                let reply = tcp(server, frame, deadline)?;
+                let reply = retry_tcp()?;
                 if !matches_question(&reply, id, name, qtype).is_some_and(|h| !h.flags.truncated) {
                     return Err(io::Error::new(
                         ErrorKind::InvalidData,
@@ -294,12 +328,10 @@ fn attempt(
                     ));
                 }
                 let legacy = validate(&reply)?;
-                remaining(deadline)?;
                 return Ok((reply, legacy));
             }
         }
         if let Ok(legacy) = validate(packet) {
-            remaining(deadline)?;
             return Ok((packet.to_vec(), legacy));
         }
     }

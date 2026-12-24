@@ -350,3 +350,144 @@ fn one_legacy_retry() {
         assert_eq!(result.unwrap(), count);
     }
 }
+
+// Every candidate question fits in the first 271 bytes, even at the
+// maximum expanded name length. Vary the whole prefix and all truncations.
+#[kani::proof]
+#[kani::unwind(3)]
+fn arbitrary_question_fields() {
+    let n = usize::from(kani::any::<u8>());
+    kani::assume(n > 0);
+    let packet: [u8; 271] = kani::any();
+    let length = usize::from(kani::any::<u16>());
+    kani::assume(length <= packet.len());
+    let id: u16 = kani::any();
+    let ty: u16 = kani::any();
+    let result = validation::question_fields(&packet[..length], id, n, ty);
+    let word = |i: usize| u16::from_be_bytes([packet[i], packet[i + 1]]);
+    assert_eq!(
+        result.is_some(),
+        length >= 16 + n
+            && word(0) == id
+            && word(2) & 0xf910 == 0x8000
+            && word(4) == 1
+            && word(12 + n) == ty
+            && word(14 + n) == 1
+    );
+    if let Some((header, wire)) = result {
+        assert_eq!(header.flags.truncated, packet[2] & 2 != 0);
+        assert_eq!(wire.len(), n);
+        let i: usize = kani::any();
+        kani::assume(i < n);
+        assert_eq!(wire[i], packet[12 + i]);
+    }
+}
+
+// Two UDP replies and a possible TCP completion. The full codec is
+// abstracted by a per-packet verdict and the UDP stream ends in timeout.
+#[kani::proof]
+#[kani::unwind(5)]
+fn receive_sequence() {
+    use std::io::ErrorKind;
+    let edns: bool = kani::any();
+    let matched: [bool; 3] = kani::any();
+    let tc: [bool; 3] = kani::any();
+    let valid: [bool; 3] = kani::any();
+    let plain: [bool; 3] = kani::any();
+    let tcp_error: bool = kani::any();
+    let packet = |i: usize| {
+        let mut p = [0u8; 17];
+        p[1] = u8::from(!matched[i]);
+        p[2] = 0x80 | (u8::from(tc[i]) << 1);
+        p[3] = i as u8;
+        p[5] = 1;
+        p[14] = 1;
+        p[16] = 1;
+        p
+    };
+    let mut reads = 0;
+    let mut tcp = false;
+    let result = validation::receive_response(
+        0,
+        &Name::ROOT,
+        1,
+        edns,
+        |buf| {
+            assert_eq!(buf.len(), if edns { 1233 } else { 513 });
+            reads += 1;
+            if reads > 2 {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            buf[..17].copy_from_slice(&packet(reads - 1));
+            Ok(17)
+        },
+        || {
+            tcp = true;
+            if tcp_error {
+                Err(ErrorKind::UnexpectedEof.into())
+            } else {
+                Ok(packet(2).to_vec())
+            }
+        },
+        |p| {
+            let i = usize::from(p[3]);
+            assert!(matched[i] && !tc[i]);
+            if valid[i] {
+                Ok(plain[i])
+            } else {
+                Err(ErrorKind::InvalidData.into())
+            }
+        },
+    );
+    let eligible = |i: usize| matched[i] && (tc[i] || valid[i]);
+    let first = if eligible(0) {
+        0
+    } else if eligible(1) {
+        1
+    } else {
+        2
+    };
+    assert_eq!(reads, first + 1);
+    assert_eq!(tcp, first < 2 && tc[first]);
+    let actual = result.map_err(|e| e.kind());
+    if first == 2 {
+        assert_eq!(actual, Err(ErrorKind::TimedOut));
+    } else if tcp && tcp_error {
+        assert_eq!(actual, Err(ErrorKind::UnexpectedEof));
+    } else if tcp && (!matched[2] || tc[2] || !valid[2]) {
+        assert_eq!(actual, Err(ErrorKind::InvalidData));
+    } else {
+        let i = if tcp { 2 } else { first };
+        let (reply, legacy) = actual.unwrap();
+        assert_eq!(legacy, plain[i]);
+        assert_eq!(reply.len(), 17);
+        let index: usize = kani::any();
+        kani::assume(index < 17);
+        assert_eq!(reply[index], packet(i)[index]);
+    }
+}
+
+// Vary both the incoming and expected octets for a maximum DNS label.
+// Use a length byte and root separately from the binary payload.
+#[kani::proof]
+#[kani::unwind(67)]
+fn response_label_case() {
+    let original: [u8; 63] = kani::any();
+    let received: [u8; 63] = kani::any();
+    let n = 63;
+    let expected = Name::from_labels([&original[..n]]).unwrap();
+    let mut reply = [0u8; 81];
+    reply[2] = 0x80;
+    reply[5] = 1;
+    reply[12] = n as u8;
+    reply[13..13 + n].copy_from_slice(&received[..n]);
+    reply[15 + n] = 1;
+    reply[17 + n] = 1;
+    let actual = validation::matches_question(&reply[..18 + n], 0, &expected, 1);
+    let fold = |v: u8| if v >= 65 && v <= 90 { v + 32 } else { v };
+    let mut same = true;
+    for i in 0..63 {
+        same &= fold(original[i]) == fold(received[i]);
+    }
+    assert_eq!(actual.is_some(), same);
+}
