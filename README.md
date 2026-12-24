@@ -133,9 +133,11 @@ from 0 to 65,535 bytes. See the [verification evidence](specs/dns-header.md#veri
 for the properties and scope of each proof.
 
 GitHub Actions checks every `proofs/*.rs` file on pushes and pull requests,
-up to two files at a time. The SOA writer proof runs separately to limit
-peak memory. Local runs use one worker.
-The **Kani proofs** check fails if any proof fails or no proof files are found.
+up to two files at a time. The SOA writer, referral and transport suites
+each run alone to limit peak memory. Local runs use one worker.
+The **Kani proofs** check requires a complete successful run. Missing,
+repeated or unexpected harnesses fail the check. A successful GitHub job
+summarizes how many requirements have direct, partial or no linked evidence.
 With Kani 0.69.0 installed, run the same suite locally with `bash scripts/verify.sh` from the repository root.
 
 To run individual proofs, use the following commands.
@@ -160,7 +162,8 @@ To run individual proofs, use the following commands.
 - `kani proofs/special.rs` checks local name policy and private subnet boundaries.
 - `kani proofs/answer.rs` checks that retained records preserve their type and data within [documented bounds](specs/recursive-resolution.md#retaining-records).
 - `kani proofs/cache.rs` checks freshness, deadlines and capacity decisions.
-- `kani proofs/transport.rs` checks [UDP matching, bind retries, TCP framing and deadline handling](specs/dns-transport.md#verification-evidence).
+- `kani proofs/cache_key.rs` checks key identity and single-type, paired and name-wide lookups.
+- `kani proofs/transport.rs` checks [outgoing query bytes, UDP matching, TCP framing, EDNS retries and deadlines](specs/dns-transport.md#verification-evidence).
 
 The resolver's network I/O, recursive traversal and concurrency are exercised
 by tests. The Kani harnesses verify specific properties under the bounds in
