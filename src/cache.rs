@@ -318,16 +318,19 @@ impl<V: Clone, E: Clone> Cache<V, E> {
         let mut retired = None;
         let mut panic_payload = None;
         let outcome = match resolved {
-            Ok((scope, outcome)) if now < deadline => {
+            Ok((scope, outcome)) => {
                 let fresh = outcome.expiry.is_some_and(|end| now < end);
-                retired = state.publish(key, scope, fresh, &flight, now);
-                Some(outcome)
+                if policy::share_completion(now < deadline, scope, fresh) {
+                    retired = state.publish(key, scope, fresh, &flight, now);
+                    Some(outcome)
+                } else {
+                    None
+                }
             }
             Err(payload) => {
                 panic_payload = Some(payload);
                 None
             }
-            Ok(_) => None,
         };
         flight
             .outcome
@@ -339,8 +342,8 @@ impl<V: Clone, E: Clone> Cache<V, E> {
         drop(retired);
 
         match flight.completed() {
-            Some(outcome) => outcome.result.clone(),
-            None => {
+            Some(outcome) if now < deadline => outcome.result.clone(),
+            _ => {
                 if let Some(panic) = panic_payload {
                     resume_unwind(panic);
                 }

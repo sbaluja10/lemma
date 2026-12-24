@@ -68,7 +68,18 @@ fn consistent_publication() {
     } else {
         Scope::Failure
     };
+    let on_time: bool = kani::any();
+    let share = policy::share_completion(on_time, scope, fresh);
+    if on_time {
+        assert!(share);
+    } else {
+        assert_eq!(share, fresh && scope == Scope::Failure);
+    }
     let (clear, store) = policy::publication(scope, nx, fresh);
+    if !on_time && share {
+        assert!(!clear);
+        assert_eq!(store, !nx);
+    }
     assert!(!store || fresh);
     if scope == Scope::Failure {
         assert!(!clear);

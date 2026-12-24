@@ -76,6 +76,12 @@ fn address_admission() {
 #[kani::unwind(3)]
 fn negative_with_soa() {
     let root = Name::ROOT;
+    let child = Name::from_labels([&[kani::any::<u8>()][..]]).unwrap();
+    let at_root: bool = kani::any();
+    let exact: bool = kani::any();
+    let name = if at_root { &root } else { &child };
+    let mut q = question(name);
+    q.qtype = kani::any();
     let n = NameRef::from(&root);
     let mut h = response_header();
     h.authorities = 1;
@@ -92,20 +98,24 @@ fn negative_with_soa() {
         minimum,
     };
     let rr = Record {
-        owner: n,
+        owner: if exact { name.into() } else { n },
         class: 1,
         ttl: kani::any(),
         data: Rdata::Soa(soa),
     };
     let result = classify(
         h,
-        question(&root),
+        q,
         std::iter::empty(),
         std::iter::once(rr),
-        &root,
-        1,
+        name,
+        q.qtype,
         &root,
     );
+    if (nx && (exact || at_root)) || (q.qtype == 43 && exact && !at_root) {
+        assert!(result.is_none());
+        return;
+    }
     let Some(Decision::Complete(status, records, ttl)) = result else {
         unreachable!()
     };

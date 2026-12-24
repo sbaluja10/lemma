@@ -33,6 +33,12 @@ The transport owns transaction matching. The resolver owns DNS semantics.
   to bound negative lifetimes by both its TTL and MINIMUM (RFC 2308 §§3–5).
   A missing SOA cannot establish a negative cache lifetime. Treat TTLs
   with bit 31 set as zero (RFC 2181 §8).
+  As a local consistency check, retry if NXDOMAIN denies the very apex named
+  by its SOA. For non-root DS questions also retry NODATA with an SOA at
+  the question name. A child-only server can legitimately return that reply
+  under RFC 4035 §3.1.4.1 even when the parent holds a DS record. An SOA
+  from an enclosing parent remains eligible. This check cannot authenticate
+  an answer or identify the zone of a reply without an SOA.
 - RES-05 — Charge every attempted exchange, including those to find name
   server addresses, to the same work budget and total deadline. Reject
   circular dependencies and bound nesting (RFC 1035 §7.2).
@@ -87,9 +93,10 @@ deprecates the anycast mechanism and leaves unicast 6to4 in place.
 The resolver follows CNAMEs via independent lookups. Only direct NXDOMAIN
 applies across query types. A negative answer behind a CNAME stays typed.
 Authoritative NXDOMAIN without an SOA and empty authoritative NOERROR
-without NS or SOA last one transaction. Resolution failures returned
-before the local deadline are suppressed for one second. An expired
-caller deadline is never published. See [cache policy](dns-cache.md).
+without NS or SOA last one transaction. Selected resolution failures are suppressed
+for one second, including exhaustion of the overall lookup deadline.
+A caller timing out while waiting for another lookup does not publish
+a failure. See [cache policy](dns-cache.md).
 
 The resolver tries a cached route before the roots, falls back to remaining
 parent candidates, and keeps AAAA discovery available if IPv4 fails.
@@ -208,8 +215,12 @@ the production classifier with these section shapes.
 - RES-03. A single authoritative CNAME for a root A question redirects
   only on NOERROR or NXDOMAIN. Preserve the arbitrary one-byte target label
   and apply the TTL high-bit rule.
-- RES-04. A root SOA with arbitrary TTL and MINIMUM bounds the lifetime
-  of an authoritative empty NOERROR or NXDOMAIN response.
+- RES-04. For the root or a one-byte label below it, vary all query types,
+  TTLs and MINIMUM values, with an SOA at the root or exact owner. Check
+  retry for contradictory apex NXDOMAIN and child-side DS NODATA, and
+  the status and lifetime of accepted empty NOERROR or NXDOMAIN replies.
+  A separate UDP integration test follows a referral to two authorities,
+  retries both kinds of unusable denial and reuses the accepted answer.
 - RES-01. With one authority NS and no answers, only a non-authoritative
   NOERROR with an IN NS reaches referral processing. The candidate still
   requires a closer cut before any server can be used.

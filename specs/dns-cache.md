@@ -22,9 +22,11 @@ its TTL and MINIMUM. The resolver identifies direct NXDOMAIN. An alias
 owner exists even if the target does not.
 
 The failure policy supplies a duration from resolution completion. Zero
-shares the error only with callers already waiting on that flight. A
-caller deadline reached before publication always prevents caching and
-causes followers to retry. The resolver uses a fixed one-second lifetime
+shares an on-time error only with callers already waiting on that flight.
+A leader whose deadline has elapsed receives a timeout. Discard late DNS
+answers, but retain a still-live cacheable resolution failure even when the
+last exchange consumed the entire deadline. Waiting for another leader or
+a free slot cannot publish a failure. The resolver uses a fixed one-second lifetime
 for selected failures, without backoff. Durations above five minutes are
 clamped. Hits never extend a failure. This top-level cache does not
 control retries at individual servers or ancestor zones.
@@ -49,11 +51,11 @@ control retries at individual servers or ancestor zones.
   caller threads and completed results still held by returning callers.
 - A leader publishes its outcome and releases its slot under the same
   mutex. Followers recheck their own deadline and expiry after waking.
-  A panic, late completion or expired result lets followers compete to
+  A panic, late DNS answer or expired result lets followers compete to
   retry. Resolver panics propagate to the leader after notification.
 - Deadlines are absolute. A waiting caller can time out independently.
   The synchronous resolver must enforce its own I/O deadline. The cache
-  discards late completions and cannot interrupt a blocked closure.
+  cannot interrupt a blocked closure.
 
 ## Alias and nameserver dependencies
 
@@ -96,7 +98,9 @@ Run `kani proofs/cache.rs` for the production [policy](../src/cache_policy.rs).
 The harnesses check strict time comparisons over arbitrary integer ticks
 and bounded admission and publication over valid counts, including
 overflow boundaries. They also check publication conflicts and the
-five-minute failure limit. The dependency admission harness verifies
+five-minute failure limit. For all combinations of scope, timeliness,
+freshness and live NXDOMAIN presence, a late completion is shareable
+only for fresh failures and cannot displace a live NXDOMAIN. The dependency admission harness verifies
 the post-insertion capacity bound, exclusion of failures, and protection
 of active and conflicting entries over arbitrary consistent counts.
 On a miss, an existing matching leader takes precedence over eviction,

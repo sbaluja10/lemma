@@ -16,8 +16,8 @@ pub fn lookup<T: Ord>(now: T, deadline: T, expiry: Option<T>) -> Decision {
     }
 }
 
-/// A joined lookup has its own deadline. A failed or late leader leaves
-/// no outcome. An uncached error is still shared with existing followers.
+/// A joined lookup has its own deadline. A panic or late DNS answer
+/// leaves no outcome. An uncached error is still shared with existing followers.
 pub fn follower<T: Ord>(now: T, deadline: T, outcome: Option<Option<T>>) -> Decision {
     match outcome {
         Some(None) if now < deadline => Decision::Hit,
@@ -64,6 +64,13 @@ pub enum Scope {
     Name,
     Question,
     Failure,
+}
+
+/// A late leader still owes its caller a timeout. A live resolution
+/// failure can suppress repeats even when the last exchange used all
+/// remaining time (RFC 9520 §3.2). Never admit late DNS data.
+pub fn share_completion(on_time: bool, scope: Scope, fresh: bool) -> bool {
+    on_time || (scope == Scope::Failure && fresh)
 }
 
 // A failure says nothing about existence. Even a zero-TTL DNS response

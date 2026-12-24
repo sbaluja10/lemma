@@ -1727,3 +1727,168 @@ fn repeated_roots_share_the_attempt_budget_across_both_slots() {
         .collect();
     assert_eq!(asked, [ROOT, PARENT, OTHER].map(IpAddr::from));
 }
+
+fn denial(q: &Name, ty: u16, code: u8, apex: &Name) -> Vec<u8> {
+    let soa = Soa {
+        mname: apex.into(),
+        rname: apex.into(),
+        serial: 1,
+        refresh: 60,
+        retry: 60,
+        expire: 600,
+        minimum: 30,
+    };
+    reply(q, ty, true, code, &[], &[rr(apex, Rdata::Soa(soa))], &[])
+}
+
+#[test]
+fn apex_denials_retry_another_authority_over_udp() {
+    use lemma::transport::DnsTransport;
+    use std::net::UdpSocket;
+    use std::thread;
+
+    struct Local([SocketAddr; 3]);
+    impl Exchange for Local {
+        fn exchange(
+            &self,
+            server: SocketAddr,
+            q: &Name,
+            ty: u16,
+            deadline: Instant,
+        ) -> io::Result<Vec<u8>> {
+            let i = [ROOT, PARENT, OTHER]
+                .iter()
+                .position(|ip| IpAddr::from(*ip) == server.ip())
+                .unwrap();
+            DnsTransport.exchange(self.0[i], q, ty, deadline)
+        }
+    }
+
+    for (ty, code) in [(43, 0), (1, 3)] {
+        let limit = Duration::from_secs(3);
+        let sockets = [(); 3].map(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
+        let transport = Local(sockets.each_ref().map(|s| s.local_addr().unwrap()));
+        let resolver = Resolver::new(
+            Config {
+                roots: vec![ROOT.into()],
+                allow_private: true,
+                forward_private_zones: true,
+                attempt_timeout: limit,
+                timeout: limit,
+                max_exchanges: 3,
+                ..Config::default()
+            },
+            transport,
+        );
+        let q = name("child.test");
+        let zone = name("test");
+        let first = name("a.test");
+        let second = name("b.test");
+        let cut = reply(
+            &q,
+            ty,
+            false,
+            0,
+            &[],
+            &[
+                rr(&zone, Rdata::Ns((&first).into())),
+                rr(&zone, Rdata::Ns((&second).into())),
+            ],
+            &[rr(&first, Rdata::A(&PARENT)), rr(&second, Rdata::A(&OTHER))],
+        );
+        let unusable = denial(&q, ty, code, &name("CHILD.test"));
+        let good = if ty == 43 {
+            reply(
+                &q,
+                ty,
+                true,
+                0,
+                &[rr(
+                    &q,
+                    Rdata::Unknown {
+                        kind: 43,
+                        bytes: &[2; 36],
+                    },
+                )],
+                &[],
+                &[],
+            )
+        } else {
+            address(&q, &CHILD)
+        };
+        let client = thread::spawn(move || {
+            let result = resolver.resolve(&q, ty).unwrap();
+            assert_eq!(result.status, Status::Positive);
+            assert!(Arc::ptr_eq(
+                &result,
+                &resolver.resolve(&name("Child.TEST"), ty).unwrap()
+            ));
+        });
+        for (socket, mut response) in sockets.into_iter().zip([cut, unusable, good]) {
+            socket.set_read_timeout(Some(limit)).unwrap();
+            let mut packet = [0; 512];
+            let (n, peer) = socket.recv_from(&mut packet).unwrap();
+            assert_eq!(&packet[2..12], &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(&packet[12..n - 4], b"\x05child\x04test\0");
+            assert_eq!(&packet[n - 4..n], &[0, ty as u8, 0, 1]);
+            response[..2].copy_from_slice(&packet[..2]);
+            socket.send_to(&response, peer).unwrap();
+        }
+        client.join().unwrap();
+    }
+}
+
+#[test]
+fn parent_ds_and_ordinary_apex_nodata_are_cacheable() {
+    for (ty, apex) in [(43, "test"), (28, "child.test")] {
+        let (resolver, history) = setup(move |_, q, ty| denial(q, ty, 0, &name(apex)), 1);
+        for _ in 0..2 {
+            assert_eq!(
+                resolver.resolve(&name("child.test"), ty).unwrap().status,
+                Status::NoData
+            );
+        }
+        assert_eq!(history.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn upstream_timeout_at_total_deadline_suppresses_immediate_requery() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Silent(Arc<AtomicUsize>);
+    impl Exchange for Silent {
+        fn exchange(
+            &self,
+            _: SocketAddr,
+            _: &Name,
+            _: u16,
+            deadline: Instant,
+        ) -> io::Result<Vec<u8>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            Err(io::ErrorKind::TimedOut.into())
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let resolver = Resolver::new(
+        Config {
+            roots: vec![ROOT.into()],
+            timeout: Duration::from_millis(50),
+            ..Config::default()
+        },
+        Silent(calls.clone()),
+    );
+    for host in ["www.example", "WWW.example"] {
+        assert_eq!(
+            resolver.resolve(&name(host), 1).unwrap_err(),
+            ResolveError::Timeout
+        );
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        resolver.resolve(&name("www.example"), 28).unwrap_err(),
+        ResolveError::Timeout
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+}

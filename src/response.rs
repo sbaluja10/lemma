@@ -129,6 +129,17 @@ pub(crate) fn classify<'a>(
             {
                 return None;
             }
+            // The SOA establishes that its apex exists. For DS, a
+            // child-only server can legitimately deny data at its apex
+            // without saying anything about the parent (RFC 4035 §3.1.4.1).
+            // The suffix check above makes equal wire lengths exact.
+            let len = name.as_wire().len();
+            if records.is_empty()
+                && owner.as_wire().len() == len
+                && (flags.response_code.value() == 3 || (qtype == 43 && len > 1))
+            {
+                return None;
+            }
             negative = Some(policy::negative_ttl(rr.ttl, soa.minimum));
         }
     }
