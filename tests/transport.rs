@@ -4,7 +4,7 @@ use lemma::{parse_message, Header, Name};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const LIMIT: Duration = Duration::from_secs(3);
 
@@ -22,7 +22,41 @@ fn query(socket: &UdpSocket) -> (Vec<u8>, SocketAddr) {
 
 fn exchange(server: SocketAddr, limit: Duration) -> io::Result<Vec<u8>> {
     let name = Name::from_ascii("Www.example").unwrap();
-    DnsTransport.exchange(server, &name, 28, Instant::now() + limit)
+    use lemma::transport::{Attempt, ExchangeError};
+    use std::sync::{Arc, Mutex};
+    // Exercise the public transport through a real resolver-owned attempt.
+    struct Capture(Arc<Mutex<Option<io::Result<Vec<u8>>>>>);
+    impl Exchange for Capture {
+        fn exchange(&self, attempt: &mut Attempt<'_>) -> Result<Vec<u8>, ExchangeError> {
+            let reply = DnsTransport.exchange(attempt);
+            *self.0.lock().unwrap() = Some(match reply {
+                Err(ExchangeError::Io(e)) => Err(e),
+                Err(ExchangeError::Denied(lemma::transport::Denied::Timeout)) => {
+                    Err(ErrorKind::TimedOut.into())
+                }
+                Err(e) => panic!("{e:?}"),
+                Ok(p) => Ok(p),
+            });
+            Err(io::Error::from(ErrorKind::TimedOut).into())
+        }
+    }
+    let captured = Arc::new(Mutex::new(None));
+    let resolver = lemma::Resolver::new(
+        lemma::Config {
+            roots: vec![server.ip()],
+            port: server.port(),
+            timeout: limit,
+            attempt_timeout: LIMIT,
+            ..Default::default()
+        },
+        Capture(captured.clone()),
+    );
+    let result = resolver.resolve(&name, 28);
+    let packet = captured.lock().unwrap().take();
+    packet.unwrap_or_else(|| {
+        assert!(matches!(result, Err(lemma::ResolveError::Timeout)));
+        Err(ErrorKind::TimedOut.into())
+    })
 }
 
 #[test]

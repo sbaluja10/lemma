@@ -224,7 +224,10 @@ impl<V: Clone, E: Clone> Cache<V, E> {
             ) {
                 Admission::Join(flight) => {
                     while flight.outcome.get().is_none() {
-                        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                        let Some(left) = deadline
+                            .checked_duration_since(Instant::now())
+                            .filter(|d| !d.is_zero())
+                        else {
                             return Err(timeout);
                         };
                         state = flight.done.wait_timeout(state, left).unwrap().0;
@@ -253,11 +256,11 @@ impl<V: Clone, E: Clone> Cache<V, E> {
                     };
                 }
                 Admission::Wait => {
-                    state = self
-                        .space
-                        .wait_timeout(state, deadline.saturating_duration_since(Instant::now()))
-                        .unwrap()
-                        .0;
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(timeout);
+                    }
+                    state = self.space.wait_timeout(state, left).unwrap().0;
                     continue;
                 }
                 Admission::Insert => None,

@@ -38,15 +38,6 @@ pub fn closer(query: &Name, current: &Name, child: &Name) -> bool {
         && within(query, child)
 }
 
-pub fn charge(remaining: &mut u16) -> bool {
-    if let Some(left) = remaining.checked_sub(1) {
-        *remaining = left;
-        true
-    } else {
-        false
-    }
-}
-
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Action {
     Answer,

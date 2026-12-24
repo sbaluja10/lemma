@@ -50,6 +50,20 @@ all listed reverse zones to trusted private roots with `Config::forward_private_
 The [message codec](specs/dns-message.md), [header](specs/dns-header.md)
 and [name](specs/dns-names.md) APIs are also available separately.
 
+## Resolution limits
+
+Each lookup shares [limits](specs/resolution-limits.md) across aliases,
+nameserver discovery and retries. Defaults are 256 work steps, 64 query
+permits, two retries per question, IP and protocol, eight seconds overall
+and 900 ms per exchange. TCP fallback and EDNS downgrade each spend another
+permit within the same exchange deadline.
+
+**API change.** Replace `Config::max_exchanges` with `max_queries` and
+set `max_work` and `max_retries` as needed. Custom [transports](specs/dns-transport.md)
+now take a mutable `Attempt`. They must obtain one permit for each send and
+respect the deadline. External socket calls cannot be enforced by the library.
+Run `sh evals/limits/check.sh` to exercise the component contract.
+
 ## DNS messages
 
 ```rust
@@ -132,8 +146,15 @@ word and both directions of header serialization. Header parser proofs cover inp
 from 0 to 65,535 bytes. See the [verification evidence](specs/dns-header.md#verification-evidence)
 for the properties and scope of each proof.
 
+[Verus](https://github.com/verus-lang/verus/releases/tag/release/0.2026.12.20.7c69201)
+checks the [work loop](specs/resolution-limits.md#verus-evidence-for-wrk-02-and-end-01)
+for every 16-bit budget. It assumes each DNS transition returns. With Verus
+0.2026.12.20.7c69201 and Rust 1.100.1, run `python3 scripts/verify_verus.py`.
+Set `VERUS` to the executable path if it is outside PATH. This local check
+includes three deliberate faults and runs separately from Kani CI.
+
 GitHub Actions checks every `proofs/*.rs` file on pushes and pull requests,
-up to two files at a time. The SOA writer, referral and transport suites
+up to two files at a time. The state machine, SOA writer, referral and transport suites
 each run alone to limit peak memory. Local runs use one worker.
 The **Kani proofs** check requires a complete successful run. Missing,
 repeated or unexpected harnesses fail the check. A successful GitHub job
@@ -150,8 +171,10 @@ To run individual proofs, use the following commands.
 - `kani proofs/name_limits.rs` verifies label sizes and pointer arithmetic.
 - `kani proofs/name.rs` checks token decoding and [selected name shapes](specs/dns-names.md#verification-evidence).
 - `kani proofs/message.rs` checks [message properties and bounds](specs/dns-message.md#verification-evidence).
-- `kani proofs/resolution.rs` checks TTLs, work accounting, response decisions and selected zone boundaries.
+- `kani proofs/resolution.rs` checks TTLs, response decisions and selected zone boundaries.
+- The four [limits harness files](specs/evidence.md#resolution-limits) cover work, queries, retry accounting and time.
 - `kani proofs/iteration.rs` checks dependency limits, cycle detection, fallback, error lifetimes and cache scope.
+- `kani proofs/machine.rs` checks [bounded resolver transitions](specs/recursive-resolution.md#resolver-state-machine), including parent fallback and dependency restoration.
 - `kani proofs/routes.rs` checks candidate order and DS parent selection.
 - `kani proofs/referral.rs` checks [nameserver address admission and deduplication](specs/recursive-resolution.md#selecting-servers).
 - `kani proofs/response.rs` checks [classification of parsed sections](specs/recursive-resolution.md#classifying-parsed-sections).

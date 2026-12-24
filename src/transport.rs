@@ -4,15 +4,17 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
+#[cfg(not(kani))]
+pub use crate::limits::{Attempt, Clock, Denied, ExchangeError, Permit, Protocol, SystemClock};
+
+#[cfg(not(kani))]
 pub trait Exchange: Send + Sync {
-    /// Ask one IN question with recursion disabled. Return the DNS wire message.
-    fn exchange(
-        &self,
-        server: SocketAddr,
-        name: &Name,
-        qtype: u16,
-        deadline: Instant,
-    ) -> io::Result<Vec<u8>>;
+    /// Select the physical destination before binding any permits.
+    fn endpoint(&self, server: SocketAddr) -> SocketAddr {
+        server
+    }
+    /// Use one fresh permit for each message, including fallback.
+    fn exchange(&self, attempt: &mut Attempt<'_>) -> Result<Vec<u8>, ExchangeError>;
 }
 
 #[derive(Default)]
@@ -168,14 +170,8 @@ pub(crate) fn timed_with<T>(
 
 #[cfg(not(kani))]
 impl Exchange for DnsTransport {
-    fn exchange(
-        &self,
-        server: SocketAddr,
-        name: &Name,
-        qtype: u16,
-        deadline: Instant,
-    ) -> io::Result<Vec<u8>> {
-        attempt(server, name, qtype, deadline, false).map(|(packet, _)| packet)
+    fn exchange(&self, ctx: &mut Attempt<'_>) -> Result<Vec<u8>, ExchangeError> {
+        attempt(ctx, false).map(|(packet, _)| packet)
     }
 }
 
@@ -217,16 +213,8 @@ pub(crate) fn query_frame<'a>(
 
 #[cfg(not(kani))]
 impl Exchange for EdnsTransport {
-    fn exchange(
-        &self,
-        server: SocketAddr,
-        name: &Name,
-        qtype: u16,
-        deadline: Instant,
-    ) -> io::Result<Vec<u8>> {
-        with_edns(deadline, |end, enabled| {
-            attempt(server, name, qtype, end, enabled)
-        })
+    fn exchange(&self, ctx: &mut Attempt<'_>) -> Result<Vec<u8>, ExchangeError> {
+        with_edns(ctx.end(), |_, enabled| attempt(ctx, enabled))
     }
 }
 
@@ -244,14 +232,12 @@ pub(crate) fn with_edns<D: Copy, T, E>(
 }
 
 #[cfg(not(kani))]
-fn attempt(
-    server: SocketAddr,
-    name: &Name,
-    qtype: u16,
-    deadline: Instant,
-    use_edns: bool,
-) -> io::Result<(Vec<u8>, bool)> {
+fn attempt(ctx: &mut Attempt<'_>, use_edns: bool) -> Result<(Vec<u8>, bool), ExchangeError> {
     use crate::edns;
+    let server = ctx.server();
+    let (name, qtype) = ctx.question();
+    let deadline = ctx.end();
+    let permit = ctx.issue(Protocol::Udp)?;
     let local = if server.is_ipv4() {
         IpAddr::V4(Ipv4Addr::UNSPECIFIED)
     } else {
@@ -262,13 +248,17 @@ fn attempt(
     })?;
     let mut storage = [0; FRAME_LEN];
     let frame = query_frame(&mut storage, id, name.as_wire(), qtype, use_edns);
+    remaining(deadline)?;
     socket.connect(server)?;
-    let sent = timed(deadline, |left| {
+    // A UDP send error spends the permit. Only reads and partial TCP
+    // frame operations may retry under the same authorisation.
+    let sent = permit.send(|_, _, _, _, left| {
         socket.set_write_timeout(Some(left))?;
+        remaining(deadline)?;
         socket.send(&frame[2..])
     })?;
     if sent != frame.len() - 2 {
-        return Err(ErrorKind::WriteZero.into());
+        return Err(io::Error::from(ErrorKind::WriteZero).into());
     }
 
     let validate = |bytes: &[u8]| -> io::Result<bool> {
@@ -291,7 +281,10 @@ fn attempt(
                 socket.recv(buf)
             })
         },
-        || tcp(server, frame, deadline),
+        || {
+            ctx.issue(Protocol::Tcp)?
+                .send(|addr, _, _, _, _| tcp(addr, frame, deadline))
+        },
         validate,
     )?;
     remaining(deadline)?;
@@ -300,15 +293,15 @@ fn attempt(
 
 // The receive callback follows UdpSocket::recv. Invalid UDP data can be
 // ignored until the deadline. A TCP retry ends the transaction either way.
-pub(crate) fn receive_response(
+pub(crate) fn receive_response<E: From<io::Error>>(
     id: u16,
     name: &Name,
     qtype: u16,
     use_edns: bool,
     mut receive: impl FnMut(&mut [u8]) -> io::Result<usize>,
-    retry_tcp: impl FnOnce() -> io::Result<Vec<u8>>,
+    retry_tcp: impl FnOnce() -> Result<Vec<u8>, E>,
     validate: impl Fn(&[u8]) -> io::Result<bool>,
-) -> io::Result<(Vec<u8>, bool)> {
+) -> Result<(Vec<u8>, bool), E> {
     // RFC 1035 §4.2.1 and RFC 6891 §6.2.3. One spare byte distinguishes
     // exact-fit datagrams from oversized messages truncated by recv().
     let limit = udp_limit(use_edns);
@@ -325,7 +318,8 @@ pub(crate) fn receive_response(
                     return Err(io::Error::new(
                         ErrorKind::InvalidData,
                         "unmatched or truncated TCP response",
-                    ));
+                    )
+                    .into());
                 }
                 let legacy = validate(&reply)?;
                 return Ok((reply, legacy));

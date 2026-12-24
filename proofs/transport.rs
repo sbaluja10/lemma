@@ -407,7 +407,7 @@ fn receive_sequence() {
     };
     let mut reads = 0;
     let mut tcp = false;
-    let result = validation::receive_response(
+    let result = validation::receive_response::<std::io::Error>(
         0,
         &Name::ROOT,
         1,

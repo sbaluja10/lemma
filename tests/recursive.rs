@@ -23,16 +23,17 @@ struct Network<F> {
 impl<F: Fn(IpAddr, &Name, u16) -> Vec<u8> + Sync + Send> Exchange for Network<F> {
     fn exchange(
         &self,
-        server: SocketAddr,
-        name: &Name,
-        ty: u16,
-        _: Instant,
-    ) -> io::Result<Vec<u8>> {
-        self.history
-            .lock()
-            .unwrap()
-            .push((server.ip(), name.clone(), ty));
-        Ok((self.respond)(server.ip(), name, ty))
+        attempt: &mut lemma::transport::Attempt<'_>,
+    ) -> Result<Vec<u8>, lemma::transport::ExchangeError> {
+        attempt
+            .issue(lemma::transport::Protocol::Udp)?
+            .send(|server, name, ty, _, _| {
+                self.history
+                    .lock()
+                    .unwrap()
+                    .push((server.ip(), name.clone(), ty));
+                Ok((self.respond)(server.ip(), name, ty))
+            })
     }
 }
 fn setup<F: Fn(IpAddr, &Name, u16) -> Vec<u8> + Sync + Send>(
@@ -55,7 +56,7 @@ fn setup_with<F: Fn(IpAddr, &Name, u16) -> Vec<u8> + Sync + Send>(
         roots: vec![ROOT.into()],
         allow_private: true,
         forward_private_zones: true,
-        max_exchanges: budget,
+        max_queries: budget,
         minimise_qname,
         ..Config::default()
     };
@@ -184,6 +185,39 @@ fn aliases_restart_and_bound_freshness() {
     assert_eq!(a.addresses().next(), Some(IpAddr::from(CHILD)));
     assert!(a.remaining() <= Duration::from_secs(7));
     assert_eq!(history.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn alias_stack_at_depth_limit() {
+    for terminal in [15, 16] {
+        let (resolver, history) = setup(
+            move |_, q, ty| {
+                let index = (0..=terminal)
+                    .find(|i| *q == name(&format!("a{i}.example")))
+                    .unwrap();
+                if index == terminal {
+                    return address(q, &CHILD);
+                }
+                let next = name(&format!("a{}.example", index + 1));
+                let mut alias = rr(q, Rdata::Cname((&next).into()));
+                if index == 7 {
+                    alias.ttl = 5;
+                }
+                reply(q, ty, true, 0, &[alias], &[], &[])
+            },
+            32,
+        );
+        let result = resolver.resolve(&name("a0.example"), 1);
+        if terminal == 15 {
+            let answer = result.unwrap();
+            assert_eq!(answer.canonical_name, name("a15.example"));
+            assert!(answer.remaining() <= Duration::from_secs(5));
+            assert!(answer.remaining() > Duration::ZERO);
+        } else {
+            assert_eq!(result.unwrap_err(), ResolveError::Budget);
+        }
+        assert_eq!(history.lock().unwrap().len(), 16);
+    }
 }
 
 #[test]
@@ -458,20 +492,19 @@ fn delegation_then_truncated_udp_then_tcp_then_cache_hit() {
 
     struct Loopback(SocketAddr, SocketAddr);
     impl Exchange for Loopback {
-        fn exchange(
-            &self,
-            server: SocketAddr,
-            q: &Name,
-            ty: u16,
-            deadline: Instant,
-        ) -> io::Result<Vec<u8>> {
-            let endpoint = if server.ip() == IpAddr::from(ROOT) {
+        fn endpoint(&self, server: SocketAddr) -> SocketAddr {
+            if server.ip() == IpAddr::from(ROOT) {
                 self.0
             } else {
                 assert_eq!(server.ip(), IpAddr::from(CHILD));
                 self.1
-            };
-            DnsTransport.exchange(endpoint, q, ty, deadline)
+            }
+        }
+        fn exchange(
+            &self,
+            attempt: &mut lemma::transport::Attempt<'_>,
+        ) -> Result<Vec<u8>, lemma::transport::ExchangeError> {
+            DnsTransport.exchange(attempt)
         }
     }
 
@@ -484,7 +517,7 @@ fn delegation_then_truncated_udp_then_tcp_then_cache_hit() {
         allow_private: true,
         attempt_timeout: limit,
         timeout: limit,
-        max_exchanges: 2,
+        max_queries: 3, // Root UDP, child UDP, child TCP.
         ..Config::default()
     };
     let resolver = Resolver::new(config, transport);
@@ -834,16 +867,11 @@ fn hostile_referrals_fall_back_without_contacting_advertised_traps() {
     const TRAP: [u8; 4] = [93, 184, 216, 35];
     struct Isolated {
         endpoint: SocketAddr,
+        child: SocketAddr,
         path: Arc<Mutex<Vec<IpAddr>>>,
     }
     impl Exchange for Isolated {
-        fn exchange(
-            &self,
-            server: SocketAddr,
-            owner: &Name,
-            ty: u16,
-            deadline: Instant,
-        ) -> io::Result<Vec<u8>> {
+        fn endpoint(&self, server: SocketAddr) -> SocketAddr {
             self.path.lock().unwrap().push(server.ip());
             assert!(
                 [ROOT, PARENT, OTHER, BAD_ALIAS, BAD_DENIAL, GOOD]
@@ -851,20 +879,37 @@ fn hostile_referrals_fall_back_without_contacting_advertised_traps() {
                     .contains(&server.ip()),
                 "untrusted destination {server}"
             );
-            DnsTransport.exchange(self.endpoint, owner, ty, deadline)
+            if [ROOT, PARENT, OTHER]
+                .map(IpAddr::from)
+                .contains(&server.ip())
+            {
+                self.endpoint
+            } else {
+                self.child
+            }
+        }
+        fn exchange(
+            &self,
+            attempt: &mut lemma::transport::Attempt<'_>,
+        ) -> Result<Vec<u8>, lemma::transport::ExchangeError> {
+            DnsTransport.exchange(attempt)
         }
     }
     let limit = Duration::from_secs(3);
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     socket.set_read_timeout(Some(limit)).unwrap();
+    // Separate IPs keep the three root and three child attempts on distinct retry keys.
+    let child = UdpSocket::bind("[::1]:0").unwrap();
+    child.set_read_timeout(Some(limit)).unwrap();
     let path = Arc::new(Mutex::new(Vec::new()));
     let transport = Isolated {
         endpoint: socket.local_addr().unwrap(),
+        child: child.local_addr().unwrap(),
         path: path.clone(),
     };
     let config = Config {
         roots: vec![ROOT.into(), PARENT.into(), OTHER.into()],
-        max_exchanges: 6,
+        max_queries: 6,
         timeout: limit,
         attempt_timeout: limit,
         ..Config::default()
@@ -880,7 +925,7 @@ fn hostile_referrals_fall_back_without_contacting_advertised_traps() {
             .unwrap();
         assert!(Arc::ptr_eq(&a, &again));
     });
-    let send = |mut bytes: Vec<u8>| {
+    let respond = |socket: &UdpSocket, mut bytes: Vec<u8>| {
         let mut query = [0; 512];
         let (len, peer) = socket.recv_from(&mut query).unwrap();
         assert_eq!(
@@ -890,6 +935,7 @@ fn hostile_referrals_fall_back_without_contacting_advertised_traps() {
         bytes[..2].copy_from_slice(&query[..2]);
         socket.send_to(&bytes, peer).unwrap();
     };
+    let send = |bytes| respond(&socket, bytes);
     let q = name("\x04host.child.example");
     let zone = name("child.example");
     let ns = name("ns.child.example");
@@ -938,6 +984,7 @@ fn hostile_referrals_fall_back_without_contacting_advertised_traps() {
             rr(&name("NS.CHILD.example"), Rdata::A(&GOOD)),
         ],
     ));
+    let send = |bytes| respond(&child, bytes);
     // Both contradictory authoritative replies must leave the remaining
     // server eligible. Chasing the alias would also change the wire question.
     let unrelated_type = rr(&q, Rdata::Aaaa(&[0; 16]));
@@ -970,37 +1017,38 @@ fn zone_outages_require_a_complete_unresponsive_set_and_expire() {
     impl Exchange for Silent {
         fn exchange(
             &self,
-            server: SocketAddr,
-            q: &Name,
-            ty: u16,
-            _: Instant,
-        ) -> io::Result<Vec<u8>> {
-            self.calls.fetch_add(1, Ordering::Relaxed);
-            if server.ip() != IpAddr::from(ROOT) {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            if ty == 43 {
-                return Ok(reply(q, ty, true, 0, &[], &[], &[]));
-            }
-            if *q == name("other.example") {
-                return Ok(address(q, &OTHER));
-            }
-            let zone = name("down.example");
-            let first = name("a.down.example");
-            let second = name("b.down.example");
-            let glue = [rr(&first, Rdata::A(&PARENT)), rr(&second, Rdata::A(&CHILD))];
-            Ok(reply(
-                q,
-                ty,
-                false,
-                0,
-                &[],
-                &[
-                    rr(&zone, Rdata::Ns((&first).into())),
-                    rr(&zone, Rdata::Ns((&second).into())),
-                ],
-                &glue[..if self.incomplete { 1 } else { 2 }],
-            ))
+            attempt: &mut lemma::transport::Attempt<'_>,
+        ) -> Result<Vec<u8>, lemma::transport::ExchangeError> {
+            attempt
+                .issue(lemma::transport::Protocol::Udp)?
+                .send(|server, q, ty, _, _| {
+                    self.calls.fetch_add(1, Ordering::Relaxed);
+                    if server.ip() != IpAddr::from(ROOT) {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    if ty == 43 {
+                        return Ok(reply(q, ty, true, 0, &[], &[], &[]));
+                    }
+                    if *q == name("other.example") {
+                        return Ok(address(q, &OTHER));
+                    }
+                    let zone = name("down.example");
+                    let first = name("a.down.example");
+                    let second = name("b.down.example");
+                    let glue = [rr(&first, Rdata::A(&PARENT)), rr(&second, Rdata::A(&CHILD))];
+                    Ok(reply(
+                        q,
+                        ty,
+                        false,
+                        0,
+                        &[],
+                        &[
+                            rr(&zone, Rdata::Ns((&first).into())),
+                            rr(&zone, Rdata::Ns((&second).into())),
+                        ],
+                        &glue[..if self.incomplete { 1 } else { 2 }],
+                    ))
+                })
         }
     }
     let setup_silent = |incomplete| {
@@ -1712,7 +1760,7 @@ fn repeated_roots_share_the_attempt_budget_across_both_slots() {
         roots: [ROOT, PARENT, ROOT, PARENT, OTHER]
             .map(IpAddr::from)
             .to_vec(),
-        max_exchanges: 3,
+        max_queries: 3,
         ..Config::default()
     };
     let resolver = Resolver::new(config, transport);
@@ -1749,18 +1797,18 @@ fn apex_denials_retry_another_authority_over_udp() {
 
     struct Local([SocketAddr; 3]);
     impl Exchange for Local {
-        fn exchange(
-            &self,
-            server: SocketAddr,
-            q: &Name,
-            ty: u16,
-            deadline: Instant,
-        ) -> io::Result<Vec<u8>> {
+        fn endpoint(&self, server: SocketAddr) -> SocketAddr {
             let i = [ROOT, PARENT, OTHER]
                 .iter()
                 .position(|ip| IpAddr::from(*ip) == server.ip())
                 .unwrap();
-            DnsTransport.exchange(self.0[i], q, ty, deadline)
+            self.0[i]
+        }
+        fn exchange(
+            &self,
+            attempt: &mut lemma::transport::Attempt<'_>,
+        ) -> Result<Vec<u8>, lemma::transport::ExchangeError> {
+            DnsTransport.exchange(attempt)
         }
     }
 
@@ -1775,7 +1823,7 @@ fn apex_denials_retry_another_authority_over_udp() {
                 forward_private_zones: true,
                 attempt_timeout: limit,
                 timeout: limit,
-                max_exchanges: 3,
+                max_queries: 3,
                 ..Config::default()
             },
             transport,
@@ -1859,14 +1907,16 @@ fn upstream_timeout_at_total_deadline_suppresses_immediate_requery() {
     impl Exchange for Silent {
         fn exchange(
             &self,
-            _: SocketAddr,
-            _: &Name,
-            _: u16,
-            deadline: Instant,
-        ) -> io::Result<Vec<u8>> {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-            Err(io::ErrorKind::TimedOut.into())
+            attempt: &mut lemma::transport::Attempt<'_>,
+        ) -> Result<Vec<u8>, lemma::transport::ExchangeError> {
+            let deadline = attempt.end();
+            attempt
+                .issue(lemma::transport::Protocol::Udp)?
+                .send(|_, _, _, _, _| {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                    Err(io::ErrorKind::TimedOut.into())
+                })
         }
     }
 
@@ -1891,4 +1941,46 @@ fn upstream_timeout_at_total_deadline_suppresses_immediate_requery() {
         ResolveError::Timeout
     );
     assert_eq!(calls.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn work_is_shared_across_alias_and_parent_resumption() {
+    // Enter, select, enter child, select, resume parent.
+    for (work, expected_sends) in [(0, 0), (1, 0), (2, 1), (3, 1), (4, 2), (5, 2)] {
+        let history = Arc::new(Mutex::new(Vec::new()));
+        let transport = Network {
+            history: history.clone(),
+            respond: |_: IpAddr, q: &Name, ty: u16| {
+                let target = name("target.example");
+                if q == &target {
+                    address(q, &CHILD)
+                } else {
+                    reply(
+                        q,
+                        ty,
+                        true,
+                        0,
+                        &[rr(q, Rdata::Cname((&target).into()))],
+                        &[],
+                        &[],
+                    )
+                }
+            },
+        };
+        let resolver = Resolver::new(
+            Config {
+                roots: vec![ROOT.into()],
+                max_work: work,
+                ..Config::default()
+            },
+            transport,
+        );
+        let answer = resolver.resolve(&name("alias.example"), 1);
+        if work == 5 {
+            assert_eq!(answer.unwrap().canonical_name, name("target.example"))
+        } else {
+            assert!(matches!(answer, Err(ResolveError::Budget)))
+        }
+        assert_eq!(history.lock().unwrap().len(), expected_sends);
+    }
 }

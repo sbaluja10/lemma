@@ -18,20 +18,20 @@ const OPT: &[u8] = &[0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0];
 struct Local([SocketAddr; 4]);
 
 impl Exchange for Local {
-    fn exchange(
-        &self,
-        server: SocketAddr,
-        q: &Name,
-        ty: u16,
-        deadline: Instant,
-    ) -> io::Result<Vec<u8>> {
+    fn endpoint(&self, server: SocketAddr) -> SocketAddr {
         let IpAddr::V4(ip) = server.ip() else {
             panic!("unexpected address")
         };
         let [192, 0, 2, i @ 1..=4] = ip.octets() else {
             panic!("unexpected server")
         };
-        EdnsTransport.exchange(self.0[usize::from(i - 1)], q, ty, deadline)
+        self.0[usize::from(i - 1)]
+    }
+    fn exchange(
+        &self,
+        attempt: &mut lemma::transport::Attempt<'_>,
+    ) -> Result<Vec<u8>, lemma::transport::ExchangeError> {
+        EdnsTransport.exchange(attempt)
     }
 }
 
@@ -211,6 +211,50 @@ fn concurrent_minimised_alias_across_zones_with_edns_and_tcp_fallback() {
     client.join().unwrap();
     for socket in [root, parent, left, right] {
         socket.set_nonblocking(true).unwrap();
+        assert_eq!(
+            socket.recv_from(&mut [0; 512]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
+fn edns_downgrade_and_tcp_each_require_another_permit() {
+    for (queries, retries, error) in [
+        (1, 2, lemma::ResolveError::Budget),
+        (2, 2, lemma::ResolveError::Budget),
+        (3, 0, lemma::ResolveError::NoNameserver),
+    ] {
+        let (listener, socket) = support::loopback_pair();
+        let addr = socket.local_addr().unwrap();
+        socket.set_read_timeout(Some(LIMIT)).unwrap();
+        let resolver = Resolver::new(
+            Config {
+                roots: vec![addr.ip()],
+                port: addr.port(),
+                max_queries: queries,
+                max_retries: retries,
+                attempt_timeout: LIMIT,
+                timeout: LIMIT,
+                ..Config::default()
+            },
+            EdnsTransport,
+        );
+        let client = thread::spawn(move || resolver.resolve(&name("www.example"), 1));
+        respond(&socket, "www.example", 1, true, |p| {
+            p[3] = 1;
+            p[11] = 0;
+        });
+        if queries == 2 {
+            respond(&socket, "www.example", 1, false, |p| p[2] = 0x82);
+        }
+        assert_eq!(client.join().unwrap().unwrap_err(), error);
+        listener.set_nonblocking(true).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
         assert_eq!(
             socket.recv_from(&mut [0; 512]).unwrap_err().kind(),
             io::ErrorKind::WouldBlock

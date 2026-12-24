@@ -8,6 +8,14 @@ server selection, retries after failure, and interpretation of the records.
 legacy retry rules extend the classic exchange contract below. The
 classic transport rejects unsolicited OPT on complete replies.
 
+Each [attempt](limits-interfaces.md) binds a question, destination and deadline.
+Call `attempt.issue(Protocol::Udp)?` or `attempt.issue(Protocol::Tcp)?` for
+each outbound query and consume the permit with `send`. A failed UDP send
+ends that attempt. Partial writes of the same TCP frame share a permit.
+The default endpoint hook preserves the server address. A transport that
+routes through another endpoint must supply it before permit issuance.
+The resolver counts attempts against the resulting IP, independent of port.
+
 ## Exchange contract
 
 | ID | Requirement | Basis |

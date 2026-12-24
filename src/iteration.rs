@@ -61,32 +61,19 @@ pub(crate) fn name_wide(status: Status, followed_alias: bool) -> bool {
 
 /// RFC 1035 §7.2. Check the active path before entering a dependency.
 /// Another question type for this name is a distinct dependency.
-pub(crate) fn admit<N: Eq>(active: &[(N, u16)], name: &N, ty: u16) -> Result<(), ResolveError> {
-    if active.iter().any(|(n, t)| *t == ty && n == name) {
+pub(crate) fn admit<'a, N: Eq + 'a>(
+    mut active: impl ExactSizeIterator<Item = (&'a N, u16)>,
+    name: &N,
+    ty: u16,
+) -> Result<(), ResolveError> {
+    let depth = active.len();
+    if active.any(|(n, t)| t == ty && n == name) {
         Err(ResolveError::Cycle)
-    } else if active.len() >= MAX_DEPTH {
+    } else if depth >= MAX_DEPTH {
         Err(ResolveError::Budget)
     } else {
         Ok(())
     }
-}
-
-/// All fresh exchanges use the same budget, including NS dependencies.
-/// The caller samples the remaining lifetime immediately before dispatch.
-pub(crate) fn dispatch<T>(
-    remaining: &mut u16,
-    lifetime: Duration,
-    attempt: Duration,
-    request: impl FnOnce(Duration) -> Result<T, ResolveError>,
-) -> Result<T, ResolveError> {
-    let window = lifetime.min(attempt);
-    if window.is_zero() {
-        return Err(ResolveError::Timeout);
-    }
-    if !crate::policy::charge(remaining) {
-        return Err(ResolveError::Budget);
-    }
-    request(window)
 }
 
 /// Preserve an IPv6 fallback after an A lookup, unless the name does not

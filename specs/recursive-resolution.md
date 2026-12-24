@@ -39,9 +39,10 @@ The transport owns transaction matching. The resolver owns DNS semantics.
   under RFC 4035 §3.1.4.1 even when the parent holds a DS record. An SOA
   from an enclosing parent remains eligible. This check cannot authenticate
   an answer or identify the zone of a reply without an SOA.
-- RES-05 — Charge every attempted exchange, including those to find name
-  server addresses, to the same work budget and total deadline. Reject
-  circular dependencies and bound nesting (RFC 1035 §7.2).
+- RES-05 — Share work, query and retry limits and one deadline across the
+  lookup, including nameserver address discovery. Reject
+  circular dependencies and bound nesting (RFC 1035 §§7.1–7.2).
+  See [resolution limits](resolution-limits.md) for the accounting rules.
 
 - RES-06 — Reject types 0 and 65535, obsolete mailbox questions (3, 4,
   7–9, 14), OPT (41) and meta-queries (249–255) before any exchange.
@@ -74,10 +75,10 @@ authoritative service are outside this interface.
 
 ## Scope and limits
 
-The default [configuration](../src/resolver.rs) allows 64 exchanges over
+The default [configuration](../src/resolver.rs) allows 256 work steps and 64 outbound queries over
 eight seconds, 900 ms per attempt, 16 active dependencies and up to 32
 candidate addresses per referral. A matched truncated reply and TCP retry
-share an attempt. The resolver rotates through the published [root hints](../src/roots.rs).
+share an attempt deadline and use two query permits. The resolver rotates through the published [root hints](../src/roots.rs).
 Explicit root addresses are trusted. Learned addresses pass a basic filter
 for private and special-use ranges unless explicitly enabled. This filter
 is not an egress firewall. The caller controls the destination port.
@@ -116,12 +117,11 @@ Running a public recursive service requires additional protections.
 
 [Resolution harnesses](../proofs/resolution.rs) check the following.
 
-- RES-05 — [Dispatch](../proofs/iteration.rs) checks every 16-bit
-  budget and every pair of representable attempt and remaining durations.
-  A zero time window or exhausted budget prevents dispatch. Otherwise
-  one exchange is charged, including on failure, with a window equal
-  to the smaller duration. The clock, work sharing across calls and
-  transport are outside this proof.
+- RES-05 — [Dispatch](../proofs/limits_query.rs) checks an arbitrary
+  16-bit query budget and representable attempt and remaining durations.
+  Zero attempt duration is invalid. Zero lifetime or zero permits prevent
+  dispatch. A successful permit costs one query even on send failure.
+  See [resolution limits](resolution-limits.md) for the driver argument.
 - RES-05 — The first-attempt proof checks two abstract keys and arbitrary
   optional replay tokens. A repeated first key returns the original token
   or a recorded failure without consulting the map. A distinct key
@@ -164,6 +164,34 @@ returns a cross-zone CNAME. The second child requires TCP. The same
 resolver then reuses the target, queries the parent for DS and shares a
 direct NXDOMAIN across three types. The fixture expects eight UDP queries
 and one TCP query. Run it with `cargo test --locked --test hierarchy`.
+
+### Resolver state machine
+
+[Walk and Path](../src/machine.rs) implement the iterative search in
+[RFC 1034 §5.3.3](https://www.rfc-editor.org/rfc/rfc1034#section-5.3.3).
+The two stacks are a local design choice. A walk saves a delegation only
+when it has untried servers or nameserver questions. Exhaustion therefore
+needs at most one pop. A path saves the caller and either the alias expiry
+or the walk that needs an address. The [driver](../src/resolver.rs) keeps
+one deadline and work budget across nested lookups (RFC 1035 §7.1).
+
+The [Kani harnesses](../proofs/machine.rs) use integer ticks, preselected
+delegations and classified actions. They check the following bounded cases.
+
+- Two roots rotated by three places, arbitrary deadlines, one cached hint
+  or outage, and a single child cut with one saved parent. A timeout at
+  polling leaves the candidate available. Backtracking restores probe progress.
+- One learned IPv4 candidate with both filter settings and arbitrary expiry
+  ticks, plus exhaustion after an unsuccessful AAAA dependency.
+- Terminal, redirect and synthesis actions with opaque answer IDs or
+  one-byte labels. One alias frame and a nested address frame check
+  last-in-first-out restoration and cycle detection against an older caller.
+
+These bounds do not cover all event sequences. The driver samples time,
+classifies packets, publishes answers and performs I/O outside these proofs.
+The [depth integration test](../tests/recursive.rs) follows 16 questions,
+checks an intermediate alias lifetime and rejects a seventeenth exchange
+even with budget remaining.
 
 ### Active dependencies
 

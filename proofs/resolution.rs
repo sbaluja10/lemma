@@ -15,14 +15,6 @@ fn lifetime_limits() {
 }
 
 #[kani::proof]
-fn budget_is_monotone() {
-    let before: u16 = kani::any();
-    let mut left = before;
-    assert_eq!(policy::charge(&mut left), before != 0);
-    assert_eq!(left, before.saturating_sub(1));
-}
-
-#[kani::proof]
 fn authority_and_error_rules() {
     use policy::Action::*;
     let code: u8 = kani::any();

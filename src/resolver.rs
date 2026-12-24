@@ -4,8 +4,11 @@ use crate::{
     cache::Cache,
     edns,
     iteration::{self, Attempt, Next, ProbeResult, Purpose},
-    minimise, policy,
-    referral::{self, add_server},
+    limits::{
+        Deadline, Denied, Driver, ExchangeError, NetworkLimits, ResolutionLimits, SystemClock,
+    },
+    machine::{self, Action, Outcome, Path, Question, Waiting},
+    minimise, referral,
     response::{classify, Decision},
     roots,
     special::{self, Local},
@@ -32,8 +35,12 @@ pub struct Config {
     pub timeout: Duration,
     /// Maximum time for one exchange, including any TCP fallback.
     pub attempt_timeout: Duration,
-    /// Shared exchange budget for the question, aliases and NS address lookups.
-    pub max_exchanges: u16,
+    /// Maximum resolver iterations, including nested questions and cache-only steps.
+    pub max_work: u16,
+    /// Outbound DNS messages, including TCP and EDNS fallback.
+    pub max_queries: u16,
+    /// Additional attempts per question, IP and protocol (0 to 2).
+    pub max_retries: u8,
     /// Slots shared by completed answers and active lookups. Route hints have
     /// a separate limit of the same size, as do minimisation hints when enabled.
     /// Zero disables all caches and coalescing.
@@ -53,7 +60,9 @@ impl Default for Config {
             port: 53,
             timeout: Duration::from_secs(8),
             attempt_timeout: Duration::from_millis(900),
-            max_exchanges: 64,
+            max_work: 256,
+            max_queries: 64,
+            max_retries: 2,
             cache_capacity: 1024,
             allow_private: false,
             forward_private_zones: false,
@@ -103,23 +112,125 @@ type AttemptKey = (Name, u16, IpAddr);
 type Replay = Option<Box<ProbeResult<Step>>>;
 
 struct Work {
-    deadline: Instant,
-    remaining: u16,
-    active: Vec<(Name, u16)>,
+    limits: NetworkLimits<Instant>,
     // Failed attempts stay empty. Successful A probes can be replayed
     // within this resolution, but only under the same authority.
     first: Option<(AttemptKey, Replay)>,
     attempts: HashMap<AttemptKey, Replay>,
 }
 
-#[derive(Clone)]
-struct Delegation {
-    zone: Name,
-    servers: Vec<IpAddr>,
-    external: Vec<(Name, u16)>,
-    reachability: policy::Reachability,
-    progress: minimise::Progress,
-    expires: Option<Instant>,
+type Delegation = machine::Delegation<Instant>;
+type Walk = machine::Walk<Instant>;
+type ResultAnswer = Result<Arc<Answer>, ResolveError>;
+
+impl From<Denied> for ResolveError {
+    fn from(reason: Denied) -> Self {
+        match reason {
+            Denied::Timeout => Self::Timeout,
+            Denied::Invalid => Self::InvalidConfig,
+            Denied::Work | Denied::Queries => Self::Budget,
+            Denied::Retries => Self::NoNameserver,
+        }
+    }
+}
+
+type Hint = Option<Arc<crate::routes::Route>>;
+
+enum Exit {
+    Poll(Box<Walk>, Hint),
+    Answer(Arc<Answer>),
+    Reuse(Arc<Answer>),
+    Dependency(Box<Question>, Waiting<Instant>),
+}
+
+enum Phase {
+    Enter,
+    Poll(Box<Walk>, Hint),
+    Resume(ResultAnswer),
+}
+
+struct Search<'a, T> {
+    resolver: &'a Resolver<T>,
+    work: Work,
+    path: Path<Instant>,
+    phase: Phase,
+}
+
+impl<T: Exchange> Driver for Search<'_, T> {
+    type Output = ResultAnswer;
+
+    fn expired(&self) -> bool {
+        Instant::now() >= self.work.limits.end()
+    }
+
+    // A callback performs one entry, poll or parent restoration. Only the
+    // verified driver can request another transition.
+    fn advance(&mut self, _: crate::limits::StepPermit) -> Option<ResultAnswer> {
+        let next = match std::mem::replace(&mut self.phase, Phase::Enter) {
+            Phase::Enter => self.resolver.enter(&self.path, &mut self.work),
+            Phase::Poll(walk, hint) => {
+                self.resolver
+                    .poll(&self.path.current, &mut self.work, walk, hint)
+            }
+            Phase::Resume(result) => self.resume(result),
+        };
+        let (result, publish) = match next {
+            Ok(Exit::Poll(walk, hint)) => {
+                self.phase = Phase::Poll(walk, hint);
+                return None;
+            }
+            Ok(Exit::Dependency(child, waiting)) => {
+                self.path.suspend(*child, waiting);
+                return None;
+            }
+            Ok(Exit::Answer(answer)) => (Ok(answer), true),
+            Ok(Exit::Reuse(answer)) => (Ok(answer), false),
+            Err(error) => (Err(error), false),
+        };
+        if !self.path.nested() {
+            return Some(result);
+        }
+        if publish && self.resolver.config.cache_capacity != 0 {
+            if let Ok(answer) = &result {
+                self.resolver.cache.retain_dependency(
+                    &self.path.current.name,
+                    self.path.current.ty,
+                    answer.clone(),
+                    answer.expires,
+                    self.work.limits.end(),
+                );
+            }
+        }
+        self.phase = Phase::Resume(result);
+        None
+    }
+}
+
+impl<T> Search<'_, T> {
+    fn resume(&mut self, result: ResultAnswer) -> Result<Exit, ResolveError> {
+        let (child, waiting) = self.path.resume().expect("nested path has a parent");
+        match waiting {
+            Waiting::Alias(expires) => {
+                let mut answer = result?;
+                let alias = Arc::make_mut(&mut answer);
+                alias.expires = alias.expires.min(expires);
+                alias.followed_alias = true;
+                Ok(Exit::Answer(answer))
+            }
+            Waiting::Address(mut walk) => {
+                let status = result.as_ref().map(|a| a.status).map_err(|e| *e);
+                walk.addresses(
+                    child.name,
+                    child.ty,
+                    status,
+                    result.iter().flat_map(|a| a.addresses()),
+                    result.as_ref().ok().map(|a| a.expires),
+                    self.resolver.config.allow_private,
+                );
+                Ok(Exit::Poll(walk, None))
+            }
+        }
+    }
 }
 
 impl<T: Exchange> Resolver<T> {
@@ -154,37 +265,45 @@ impl<T: Exchange> Resolver<T> {
         if !iteration::supported(qtype) {
             return Err(ResolveError::UnsupportedType);
         }
-        let deadline = Instant::now()
-            .checked_add(self.config.timeout)
-            .ok_or(ResolveError::InvalidConfig)?;
-        if self.config.roots.is_empty()
-            || self.config.port == 0
-            || self.config.attempt_timeout.is_zero()
-        {
+        let window = Deadline::new(
+            &SystemClock,
+            self.config.timeout,
+            self.config.attempt_timeout,
+        )?;
+        let deadline = window.end();
+        if self.config.roots.is_empty() || self.config.port == 0 || self.config.max_retries > 2 {
             return Err(ResolveError::InvalidConfig);
         }
+        window.check(Instant::now())?;
         self.cache
             .get_or_resolve(name, qtype, deadline, ResolveError::Timeout, || {
-                let mut work = Work {
-                    deadline,
-                    remaining: self.config.max_exchanges,
-                    active: Vec::new(),
-                    first: None,
-                    attempts: HashMap::new(),
+                let mut limits = ResolutionLimits::new(
+                    self.config.max_work,
+                    self.config.max_queries,
+                    self.config.max_retries,
+                    window,
+                )?;
+                let mut search = Search {
+                    resolver: self,
+                    phase: Phase::Enter,
+                    path: Path::new(name.clone(), qtype),
+                    work: Work {
+                        limits: limits.network,
+                        first: None,
+                        attempts: HashMap::new(),
+                    },
                 };
-                let answer = self.search(name, qtype, Purpose::Client, &mut work)?;
+                let answer = limits.work.run(&mut search)??;
                 let expires = answer.expires;
                 Ok((answer, expires))
             })
     }
 
-    fn search(
-        &self,
-        name: &Name,
-        qtype: u16,
-        purpose: Purpose,
-        work: &mut Work,
-    ) -> Result<Arc<Answer>, ResolveError> {
+    fn enter(&self, path: &Path<Instant>, work: &mut Work) -> Result<Exit, ResolveError> {
+        let question = &path.current;
+        let name = &question.name;
+        let qtype = question.ty;
+        let purpose = question.purpose;
         if let Some(local) = special::lookup(name, qtype, self.config.forward_private_zones) {
             let (status, records) = match local {
                 Local::LoopbackV4 => (Status::Positive, vec![Value::A(Ipv4Addr::LOCALHOST)]),
@@ -205,250 +324,163 @@ impl<T: Exchange> Resolver<T> {
                 Local::NoData => (Status::NoData, vec![]),
                 Local::NxDomain => (Status::NxDomain, vec![]),
             };
-            return Ok(Arc::new(Answer {
+            return Ok(Exit::Reuse(Arc::new(Answer {
                 canonical_name: name.clone(),
                 status,
                 records: records.into_boxed_slice(),
                 expires: Instant::now(),
                 followed_alias: false,
-            }));
+            })));
         }
-        iteration::admit(&work.active, name, qtype)?;
-        let dependency = !work.active.is_empty() && self.config.cache_capacity != 0;
+        path.admit()?;
+        let dependency = path.nested() && self.config.cache_capacity != 0;
         if dependency {
-            if let Some(result) = self.cache.ready(name, qtype, work.deadline) {
+            if let Some(result) = self.cache.ready(name, qtype, work.limits.end()) {
                 let answer = result?;
                 if purpose == Purpose::Nameserver && answer.followed_alias {
                     return Err(ResolveError::AliasedNameserver);
                 }
-                return Ok(answer);
+                return Ok(Exit::Reuse(answer));
             }
         }
-        work.active.push((name.clone(), qtype));
-        let result = self.walk(name, qtype, purpose, work);
-        work.active.pop();
-        let answer = result?;
-        if dependency {
-            self.cache.retain_dependency(
-                name,
-                qtype,
-                answer.clone(),
-                answer.expires,
-                work.deadline,
-            );
-        }
-        Ok(answer)
+        let hint = self.routes.closest(name, qtype);
+        let walk = Walk::start(
+            self.config.roots.clone(),
+            self.rotation.fetch_add(1, Ordering::Relaxed),
+            hint.as_ref().map(|route| (&route.zone, route.server)),
+        )?;
+        Ok(Exit::Poll(Box::new(walk), hint))
     }
 
-    fn walk(
+    fn poll(
         &self,
-        name: &Name,
-        qtype: u16,
-        purpose: Purpose,
+        question: &Question,
         work: &mut Work,
-    ) -> Result<Arc<Answer>, ResolveError> {
-        let mut root = Delegation {
-            zone: Name::ROOT,
-            servers: self.config.roots.clone(),
-            external: Vec::new(),
-            reachability: policy::Reachability::default(),
-            progress: minimise::Progress::default(),
-            expires: None,
+        mut walk: Box<Walk>,
+        mut hint: Option<Arc<crate::routes::Route>>,
+    ) -> Result<Exit, ResolveError> {
+        let name = &question.name;
+        let qtype = question.ty;
+        let now = Instant::now();
+        let server = match walk.poll(now, work.limits.end())? {
+            Action::Query(server) => server,
+            Action::Address(child) => return Ok(Exit::Dependency(child, Waiting::Address(walk))),
         };
-        let start = self.rotation.fetch_add(1, Ordering::Relaxed) % root.servers.len();
-        root.servers.rotate_left(start);
-        root.servers.reverse();
-        let mut parents = Vec::new();
-        let mut hint = self.routes.closest(name, qtype);
-        let mut cut = if let Some(route) = &hint {
-            parents.push(root);
-            Delegation {
-                zone: route.zone.clone(),
-                servers: vec![route.server.ok_or(ResolveError::ZoneUnavailable)?],
-                external: Vec::new(),
-                reachability: policy::Reachability::default(),
-                progress: minimise::Progress::default(),
-                expires: None,
-            }
+        let cut = walk.cut();
+        let probe = if self.config.minimise_qname {
+            cut.progress.probe(name, &cut.zone)
         } else {
-            root
+            None
         };
-        let mut last = ResolveError::NoNameserver;
-        loop {
-            let now = Instant::now();
-            if now >= work.deadline {
-                return Err(ResolveError::Timeout);
-            }
-            let Some(server) = cut.servers.pop() else {
-                if let Some((ns, ty)) = cut.external.pop() {
-                    let result = self.search(&ns, ty, Purpose::Nameserver, work);
-                    let status = result.as_ref().map(|a| a.status).map_err(|e| *e);
-                    if iteration::try_ipv6(ty, status) {
-                        cut.external.push((ns, 28));
-                    }
-                    match result {
-                        Ok(answer) => {
-                            for ip in answer.addresses() {
-                                add_server(self.config.allow_private, &mut cut.servers, ip);
-                            }
-                            if !cut.servers.is_empty() {
-                                cut.expires = cut.expires.map(|end| end.min(answer.expires));
-                            }
-                        }
-                        Err(e) => last = e,
-                    }
-                    continue;
-                }
-                if let Some(parent) = parents.pop() {
-                    cut = parent;
-                    continue;
-                }
-                return Err(last);
-            };
-            let probe = if self.config.minimise_qname {
-                cut.progress.probe(name, &cut.zone)
-            } else {
-                None
-            };
-            let (asked, ty) = minimise::question(name, qtype, probe.as_ref());
-            if let (Some(cache), Some((suffix, seen))) = (&self.probes, &probe) {
-                if cache.known(suffix, &cut.zone, server) {
-                    cut.progress = cut.progress.advance_here(*seen);
-                    cut.servers.push(server);
-                    continue;
-                }
-            }
-            let key = (asked.clone(), ty, server);
-            let slot =
-                iteration::claim(&mut work.first, key, |key| match work.attempts.entry(key) {
-                    Entry::Occupied(entry) => Attempt::Repeated(entry.into_mut().as_ref()),
-                    Entry::Vacant(entry) => Attempt::Fresh(entry.insert(None)),
-                });
-            let step = match slot {
-                Attempt::Repeated(prior) => {
-                    cut.reachability.record(false);
-                    let Some(saved) = prior.and_then(|p| p.replay(&cut.zone)) else {
-                        hint = None;
-                        continue;
-                    };
-                    Some(saved)
-                }
-                Attempt::Fresh(entry) => {
-                    let start = Instant::now();
-                    let step = iteration::dispatch(
-                        &mut work.remaining,
-                        work.deadline.saturating_duration_since(start),
-                        self.config.attempt_timeout,
-                        |window| {
-                            self.request(&mut cut, server, asked, ty, start + window, &mut last)
-                        },
-                    )?;
-                    if let (Some(cache), Some((suffix, _)), Some(Step::Done(answer))) =
-                        (&self.probes, &probe, &step)
-                    {
-                        if matches!(answer.status, Status::Positive | Status::NoData) {
-                            cache.remember(
-                                suffix,
-                                minimise::Hint {
-                                    zone: cut.zone.clone(),
-                                    server,
-                                    expires: answer.expires,
-                                },
-                                self.config.cache_capacity,
-                            );
-                        }
-                    }
-                    *entry = ProbeResult::save(probe.is_some(), &cut.zone, step.as_ref());
-                    step
-                }
-            };
-            // Only the initial candidate can be a cached hint. Retire it
-            // even if there is no time or budget left to revisit the roots.
-            if let Some(route) = hint.take() {
-                if step.is_none() {
-                    self.routes.forget(&route);
-                }
-            }
-            if Instant::now() >= work.deadline {
-                return Err(ResolveError::Timeout);
-            }
-            let Some(step) = step else { continue };
-            let next = step.next(name, qtype, purpose, probe.as_ref())?;
-            if let Some(end) = cut.expires.filter(|_| !matches!(next, Next::Advance(_))) {
-                self.routes.remember(&cut.zone, server, end)
-            }
-            match next {
-                Next::Advance(seen) => {
-                    cut.progress = cut.progress.advance_here(seen);
-                    cut.servers.push(server);
-                }
-                Next::Return(answer) => return Ok(answer),
-                Next::Synthesize(target, expires) => {
-                    return Ok(Arc::new(Answer {
-                        canonical_name: name.clone(),
-                        status: Status::Positive,
-                        records: Box::new([Value::Cname(target)]),
-                        expires,
-                        followed_alias: false,
-                    }));
-                }
-                Next::Follow(target, expires) => return self.follow(&target, qtype, expires, work),
-                Next::Delegate(mut child) => {
-                    // A fallback parent keeps its original disclosure level.
-                    child.progress = cut.progress.delegated(probe.is_some());
-                    if !cut.servers.is_empty() || !cut.external.is_empty() {
-                        parents.push(cut)
-                    }
-                    cut = *child;
-                    last = ResolveError::NoNameserver;
-                }
+        let (asked, ty) = minimise::question(name, qtype, probe.as_ref());
+        if let (Some(cache), Some((suffix, seen))) = (&self.probes, &probe) {
+            if cache.known(suffix, &cut.zone, server) {
+                walk.advance(server, *seen);
+                return Ok(Exit::Poll(walk, hint));
             }
         }
-    }
-    fn follow(
-        &self,
-        target: &Name,
-        qtype: u16,
-        expires: Instant,
-        work: &mut Work,
-    ) -> Result<Arc<Answer>, ResolveError> {
-        let mut answer = self.search(target, qtype, Purpose::Client, work)?;
-        // The target may also be cached under its own name and TTL.
-        let alias = Arc::make_mut(&mut answer);
-        alias.expires = alias.expires.min(expires);
-        alias.followed_alias = true;
-        Ok(answer)
+        let key = (asked.clone(), ty, server);
+        let slot = iteration::claim(&mut work.first, key, |key| match work.attempts.entry(key) {
+            Entry::Occupied(entry) => Attempt::Repeated(entry.into_mut().as_ref()),
+            Entry::Vacant(entry) => Attempt::Fresh(entry.insert(None)),
+        });
+        let step = match slot {
+            Attempt::Repeated(prior) => {
+                walk.observe(false, false);
+                let Some(saved) = prior.and_then(|p| p.replay(&walk.cut().zone)) else {
+                    hint = None;
+                    return Ok(Exit::Poll(walk, hint));
+                };
+                Some(saved)
+            }
+            Attempt::Fresh(entry) => {
+                let step = self.request(&mut walk, server, asked, ty, &mut work.limits)?;
+                if let (Some(cache), Some((suffix, _)), Some(Step::Done(answer))) =
+                    (&self.probes, &probe, &step)
+                {
+                    if matches!(answer.status, Status::Positive | Status::NoData) {
+                        cache.remember(
+                            suffix,
+                            minimise::Hint {
+                                zone: walk.cut().zone.clone(),
+                                server,
+                                expires: answer.expires,
+                            },
+                            self.config.cache_capacity,
+                        );
+                    }
+                }
+                *entry = ProbeResult::save(probe.is_some(), &walk.cut().zone, step.as_ref());
+                step
+            }
+        };
+        // Only the initial candidate can be a cached hint. Retire it
+        // even if there is no time or budget left to revisit the roots.
+        if let Some(route) = hint.take() {
+            if step.is_none() {
+                self.routes.forget(&route);
+            }
+        }
+        if Instant::now() >= work.limits.end() {
+            return Err(ResolveError::Timeout);
+        }
+        let Some(step) = step else {
+            return Ok(Exit::Poll(walk, hint));
+        };
+        let next = step.next(name, qtype, question.purpose, probe.as_ref())?;
+        let cut = walk.cut();
+        if let Some(end) = cut.expires.filter(|_| !matches!(next, Next::Advance(_))) {
+            self.routes.remember(&cut.zone, server, end)
+        }
+        match walk.transition(server, probe.is_some(), next) {
+            Outcome::Continue => Ok(Exit::Poll(walk, hint)),
+            Outcome::Answer(answer) => Ok(Exit::Answer(answer)),
+            Outcome::Synthesize(target, expires) => Ok(Exit::Answer(Arc::new(Answer {
+                canonical_name: name.clone(),
+                status: Status::Positive,
+                records: Box::new([Value::Cname(target)]),
+                expires,
+                followed_alias: false,
+            }))),
+            Outcome::Follow(target, expires) => Ok(Exit::Dependency(
+                Box::new(Question::client(*target, qtype)),
+                Waiting::Alias(expires),
+            )),
+        }
     }
 
     fn request(
         &self,
-        cut: &mut Delegation,
+        walk: &mut Walk,
         server: IpAddr,
         asked: &Name,
         ty: u16,
-        deadline: Instant,
-        last: &mut ResolveError,
+        limits: &mut NetworkLimits<Instant>,
     ) -> Result<Option<Step>, ResolveError> {
         let address = SocketAddr::new(server, self.config.port);
-        let exchange = self.transport.exchange(address, asked, ty, deadline);
-        let unresponsive = matches!(&exchange, Err(e) if matches!(
-            e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::ConnectionRefused
-        ));
-        if cut.reachability.record(unresponsive) {
-            self.routes.unavailable(&cut.zone);
+        let mut attempt =
+            limits.begin(&SystemClock, self.transport.endpoint(address), asked, ty)?;
+        let exchange = match self.transport.exchange(&mut attempt) {
+            Ok(bytes) => Ok(bytes),
+            Err(ExchangeError::Io(error)) => Err(error),
+            Err(ExchangeError::Denied(Denied::Retries)) => return Ok(None),
+            Err(ExchangeError::Denied(Denied::Timeout)) if Instant::now() < limits.end() => {
+                Err(std::io::ErrorKind::TimedOut.into())
+            }
+            Err(ExchangeError::Denied(reason)) => return Err(reason.into()),
+        };
+        let error = exchange.as_ref().err().map(std::io::Error::kind);
+        if walk.observe(
+            error == Some(std::io::ErrorKind::TimedOut),
+            error == Some(std::io::ErrorKind::ConnectionRefused),
+        ) {
+            self.routes.unavailable(&walk.cut().zone);
             return Err(ResolveError::ZoneUnavailable);
         }
-        let step = match exchange {
-            Ok(packet) => edns::parse_supported(&packet)
-                .and_then(|message| self.interpret(&message, asked, ty, &cut.zone)),
-            Err(e) => {
-                if e.kind() == std::io::ErrorKind::TimedOut {
-                    *last = ResolveError::Timeout;
-                }
-                None
-            }
-        };
-        Ok(step)
+        Ok(exchange.ok().and_then(|packet| {
+            let message = edns::parse_supported(&packet)?;
+            self.interpret(&message, asked, ty, &walk.cut().zone)
+        }))
     }
 
     fn interpret(

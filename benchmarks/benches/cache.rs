@@ -1,7 +1,6 @@
 //! Public resolver API with an in-memory authoritative A/AAAA response.
 use divan::{black_box, AllocProfiler, Bencher};
 use lemma::{transport::Exchange, Config, Name, Resolver, Status};
-use std::{io, net::SocketAddr, time::Instant};
 
 #[global_allocator]
 static ALLOC: AllocProfiler = AllocProfiler::system();
@@ -9,18 +8,26 @@ static ALLOC: AllocProfiler = AllocProfiler::system();
 struct Authority(u8);
 
 impl Exchange for Authority {
-    fn exchange(&self, _: SocketAddr, name: &Name, ty: u16, _: Instant) -> io::Result<Vec<u8>> {
-        let len: u8 = if ty == 1 { 4 } else { 16 };
-        let size = 16 + name.as_wire().len() + usize::from(self.0) * (12 + usize::from(len));
-        let mut packet = Vec::with_capacity(size);
-        packet.extend_from_slice(&[0, 0, 0x84, 0, 0, 1, 0, self.0, 0, 0, 0, 0]);
-        packet.extend_from_slice(name.as_wire());
-        packet.extend_from_slice(&[0, ty as u8, 0, 1]);
-        for i in 1..=self.0 {
-            packet.extend_from_slice(&[192, 12, 0, ty as u8, 0, 1, 0, 0, 14, 16, 0, len]);
-            packet.resize(packet.len() + usize::from(len), i);
-        }
-        Ok(packet)
+    fn exchange(
+        &self,
+        attempt: &mut lemma::transport::Attempt<'_>,
+    ) -> Result<Vec<u8>, lemma::transport::ExchangeError> {
+        attempt
+            .issue(lemma::transport::Protocol::Udp)?
+            .send(|_, name, ty, _, _| {
+                let len: u8 = if ty == 1 { 4 } else { 16 };
+                let size =
+                    16 + name.as_wire().len() + usize::from(self.0) * (12 + usize::from(len));
+                let mut packet = Vec::with_capacity(size);
+                packet.extend_from_slice(&[0, 0, 0x84, 0, 0, 1, 0, self.0, 0, 0, 0, 0]);
+                packet.extend_from_slice(name.as_wire());
+                packet.extend_from_slice(&[0, ty as u8, 0, 1]);
+                for i in 1..=self.0 {
+                    packet.extend_from_slice(&[192, 12, 0, ty as u8, 0, 1, 0, 0, 14, 16, 0, len]);
+                    packet.resize(packet.len() + usize::from(len), i);
+                }
+                Ok(packet)
+            })
     }
 }
 

@@ -83,7 +83,7 @@ fn active_question_cycle() {
     let earlier = Name::from_labels([&[a][..]]).unwrap();
     let name = Name::from_labels([&[b][..]]).unwrap();
     let [old, ty]: [u16; 2] = kani::any();
-    let result = iteration::admit(&[(earlier, old)], &name, ty);
+    let result = iteration::admit(std::iter::once((&earlier, old)), &name, ty);
     let same = a.to_ascii_uppercase() == b.to_ascii_uppercase();
     assert_eq!(result == Err(ResolveError::Cycle), old == ty && same);
     assert_eq!(result.is_ok(), old != ty || !same);
@@ -98,7 +98,11 @@ fn full_dependency_path() {
     let len: usize = kani::any();
     kani::assume(len <= stack.len());
     let candidate: (u8, u16) = kani::any();
-    let result = iteration::admit(&stack[..len], &candidate.0, candidate.1);
+    let result = iteration::admit(
+        stack[..len].iter().map(|(n, t)| (n, *t)),
+        &candidate.0,
+        candidate.1,
+    );
     let mut matches = 0;
     for i in 0..16 {
         if stack[i] == candidate && i < len {
@@ -219,44 +223,6 @@ fn restored_length_boundary() {
         assert_eq!(target.as_wire().len(), 196 + n);
         assert_eq!(target.as_wire()[194], n as u8);
         assert_eq!(target.as_wire()[195 + n], 0);
-    }
-}
-
-// Compare seconds and nanoseconds independently over the full Duration range.
-#[kani::proof]
-fn dispatch_budget_and_window() {
-    fn duration() -> Duration {
-        let nanos: u32 = kani::any();
-        kani::assume(nanos < 1_000_000_000);
-        Duration::new(kani::any(), nanos)
-    }
-    let ticks = |d: Duration| (d.as_secs(), d.subsec_nanos());
-    let lifetime = duration();
-    let attempt = duration();
-    let before: u16 = kani::any();
-    let mut left = before;
-    let mut called = false;
-    let response = if kani::any() {
-        Ok(kani::any::<u8>())
-    } else {
-        Err(error())
-    };
-    let result = iteration::dispatch(&mut left, lifetime, attempt, |window| {
-        called = true;
-        let value = ticks(window);
-        assert!(value > (0, 0) && value <= ticks(lifetime) && value <= ticks(attempt));
-        assert!(value == ticks(lifetime) || value == ticks(attempt));
-        response
-    });
-    if ticks(lifetime) == (0, 0) || ticks(attempt) == (0, 0) {
-        assert!(!called && left == before);
-        assert_eq!(result, Err(ResolveError::Timeout));
-    } else if before == 0 {
-        assert!(!called && left == 0);
-        assert_eq!(result, Err(ResolveError::Budget));
-    } else {
-        assert!(called && left == before - 1);
-        assert_eq!(result, response);
     }
 }
 
