@@ -422,13 +422,13 @@ mod tests {
         }
     }
 
-    // Wait for the map, leader and follower to hold the same flight. Taking
-    // the mutex here also ensures the follower has entered its condvar wait.
-    fn joined(cache: &TestCache) {
+    // Wait for the map, leader and all followers to hold the same flight. Taking
+    // the mutex here also ensures each follower has entered its condvar wait.
+    fn joined(cache: &TestCache, followers: usize) {
         let deadline = later();
         loop {
             let state = cache.state.lock().unwrap();
-            if Arc::strong_count(&state.flights[&(Name::ROOT, 1)]) == 3 {
+            if Arc::strong_count(&state.flights[&(Name::ROOT, 1)]) == 2 + followers {
                 return;
             }
             drop(state);
@@ -439,52 +439,77 @@ mod tests {
 
     #[test]
     fn followers_share_success_or_error_and_retry_after_panic_or_zero_ttl() {
-        for mode in ["success", "error", "panic", "zero"] {
-            let cache = TestCache::new(1);
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const FOLLOWERS: usize = 4;
+        for mode in ["success", "error", "cached error", "panic", "zero"] {
+            let cache = if mode == "cached error" {
+                TestCache::with_policy(1, |_| false, |_| Duration::from_secs(60))
+            } else {
+                TestCache::new(1)
+            };
+            let calls = AtomicUsize::new(0);
             thread::scope(|scope| {
                 let (started, wait) = mpsc::channel();
                 let cache = &cache;
+                let calls = &calls;
                 let leader = scope.spawn(move || {
                     cache.get_or_resolve(&Name::ROOT, 1, later(), "timeout", || {
+                        calls.fetch_add(1, Ordering::Relaxed);
                         started.send(()).unwrap();
-                        joined(cache);
+                        joined(cache, FOLLOWERS);
                         match mode {
                             "success" => Ok((1, later())),
-                            "error" => Err("failed"),
+                            "error" | "cached error" => Err("failed"),
                             "panic" => panic!("resolver panic"),
-                            _ => Ok((1, Instant::now())),
+                            "zero" => Ok((1, Instant::now())),
+                            _ => unreachable!(),
                         }
                     })
                 });
                 wait.recv().unwrap();
-                let follower =
-                    cache.get_or_resolve(&Name::ROOT, 1, later(), "timeout", || Ok((2, later())));
+                let followers: Vec<_> = (0..FOLLOWERS)
+                    .map(|_| {
+                        scope.spawn(move || {
+                            cache.get_or_resolve(&Name::ROOT, 1, later(), "timeout", || {
+                                assert_eq!(calls.fetch_add(1, Ordering::Relaxed), 1);
+                                // Force every other caller to join the replacement
+                                // before it publishes, ruling out ordinary cache hits.
+                                joined(cache, FOLLOWERS - 1);
+                                Ok((2, later()))
+                            })
+                        })
+                    })
+                    .collect();
                 let result = leader.join();
-                match mode {
-                    "success" => {
-                        assert_eq!(result.unwrap(), Ok(1));
-                        assert_eq!(follower, Ok(1));
-                    }
-                    "error" => {
-                        assert_eq!(result.unwrap(), Err("failed"));
-                        assert_eq!(follower, Err("failed"));
-                        assert_eq!(
-                            cache.get_or_resolve(&Name::ROOT, 1, later(), "timeout", || Ok((
-                                3,
-                                later()
-                            ))),
-                            Ok(3)
-                        );
-                    }
+                let expected = match mode {
                     "panic" => {
-                        assert!(result.is_err());
-                        assert_eq!(follower, Ok(2));
+                        assert_eq!(
+                            result.unwrap_err().downcast_ref::<&str>(),
+                            Some(&"resolver panic")
+                        );
+                        Ok(2)
+                    }
+                    "error" | "cached error" => {
+                        assert_eq!(result.unwrap(), Err("failed"));
+                        Err("failed")
                     }
                     _ => {
                         assert_eq!(result.unwrap(), Ok(1));
-                        assert_eq!(follower, Ok(2));
+                        Ok(if mode == "zero" { 2 } else { 1 })
                     }
+                };
+                for follower in followers {
+                    assert_eq!(follower.join().unwrap(), expected);
                 }
+                let retry = matches!(mode, "panic" | "zero");
+                assert_eq!(calls.load(Ordering::Relaxed), 1 + usize::from(retry));
+                assert!(cache.state.lock().unwrap().flights.is_empty());
+                let next = cache.get_or_resolve(&Name::ROOT, 1, later(), "timeout", || {
+                    assert_eq!(mode, "error");
+                    Ok((3, later()))
+                });
+                assert_eq!(next, if mode == "error" { Ok(3) } else { expected });
             });
         }
     }
