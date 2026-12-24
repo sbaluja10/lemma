@@ -1,0 +1,33 @@
+name: PR metadata
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_run:
+    workflows: [Kani]
+    types: [requested, in_progress, completed]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+  statuses: write
+
+jobs:
+  update:
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
+      (github.event.issue.pull_request && startsWith(github.event.comment.body, '/reviewed '))
+    runs-on: ubuntu-latest
+    steps:
+      # This job can write metadata. Never check out or execute the PR head.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - run: python3 .github/pr.py
+        env:
+          GH_TOKEN: ${{ github.token }}
