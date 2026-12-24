@@ -1,7 +1,8 @@
+mod support;
 use lemma::transport::{DnsTransport, Exchange};
 use lemma::{parse_message, Header, Name};
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -68,9 +69,8 @@ fn ignores_wrong_source_unmatched_tc_and_malformed_data() {
 }
 
 fn fallback(limit: Duration, respond: impl FnOnce(TcpStream, Vec<u8>)) -> io::Result<Vec<u8>> {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (listener, socket) = support::loopback_pair();
     let addr = listener.local_addr().unwrap();
-    let socket = UdpSocket::bind(addr).unwrap();
     let client = thread::spawn(move || exchange(addr, limit));
     let (request, peer) = query(&socket);
     let mut packet = request.clone();

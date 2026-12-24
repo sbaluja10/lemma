@@ -1,19 +1,19 @@
 //! Bounded hints for finding an authority. Never serve these as answers.
-use crate::Name;
+use crate::{policy, Name};
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-struct Route {
-    zone: Name,
-    server: IpAddr,
+pub(crate) struct Route {
+    pub zone: Name,
+    pub server: IpAddr,
     expires: Instant,
 }
 
 pub(crate) struct Routes {
     capacity: usize,
-    entries: Mutex<HashMap<Box<[u8]>, Route>>,
+    entries: Mutex<HashMap<Box<[u8]>, Arc<Route>>>,
 }
 
 impl Routes {
@@ -26,7 +26,7 @@ impl Routes {
 
     /// The first match is the longest ancestor. Length octets are at most 63
     /// so ASCII folding changes only label payloads.
-    pub fn closest(&self, name: &Name) -> Option<(Name, IpAddr)> {
+    pub fn closest(&self, name: &Name, qtype: u16) -> Option<Arc<Route>> {
         if self.capacity == 0 {
             return None;
         }
@@ -35,18 +35,33 @@ impl Routes {
         key[..wire.len()].copy_from_slice(wire);
         key[..wire.len()].make_ascii_lowercase();
         let mut suffix = &key[..wire.len()];
+        if suffix[0] != 0 && !policy::eligible_cut(qtype, wire.len(), suffix.len()) {
+            suffix = &suffix[1 + usize::from(suffix[0])..];
+        }
         let mut entries = self.entries.lock().unwrap();
         let now = Instant::now();
         while suffix[0] != 0 {
             if let Some(route) = entries.get(suffix) {
                 if now < route.expires {
-                    return Some((route.zone.clone(), route.server));
+                    return Some(Arc::clone(route));
                 }
                 entries.remove(suffix);
             }
             suffix = &suffix[1 + usize::from(suffix[0])..];
         }
         None
+    }
+
+    /// An older lookup must not discard a concurrently refreshed route.
+    pub fn forget(&self, failed: &Arc<Route>) {
+        let key = failed.zone.as_wire().to_ascii_lowercase();
+        let mut entries = self.entries.lock().unwrap();
+        if entries
+            .get(key.as_slice())
+            .is_some_and(|route| Arc::ptr_eq(route, failed))
+        {
+            entries.remove(key.as_slice());
+        }
     }
 
     /// Publish only after this endpoint supplied a usable answer or a closer cut.
@@ -62,11 +77,11 @@ impl Routes {
         }
         entries.insert(
             key,
-            Route {
+            Arc::new(Route {
                 zone: zone.clone(),
                 server,
                 expires,
-            },
+            }),
         );
     }
 }

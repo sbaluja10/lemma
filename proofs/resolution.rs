@@ -116,3 +116,16 @@ fn exact_glue_for_a_sibling() {
         eq(a, c) && eq(b, d) && eq(c, e)
     );
 }
+
+#[kani::proof]
+fn ds_stays_on_parent_side() {
+    let ty: u16 = kani::any();
+    let q: usize = kani::any();
+    let cut: usize = kani::any();
+    let ok = policy::eligible_cut(ty, q, cut);
+    if ty == 43 {
+        assert_eq!(ok, cut < q);
+    } else {
+        assert_eq!(ok, cut <= q);
+    }
+}

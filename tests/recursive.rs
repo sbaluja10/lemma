@@ -1,4 +1,5 @@
 //! Deterministic DNS hierarchies. No public network dependency.
+mod support;
 use lemma::{
     transport::Exchange, write_message, BaseRcode, Config, Header, Name, Question, Rdata, Record,
     ResolveError, Resolver, Soa, Status,
@@ -431,7 +432,7 @@ fn no_evidence_nodata_is_not_cached_and_failure_is_suppressed() {
 fn delegation_then_truncated_udp_then_tcp_then_cache_hit() {
     use lemma::transport::DnsTransport;
     use std::io::{Read, Write};
-    use std::net::{TcpListener, UdpSocket};
+    use std::net::UdpSocket;
     use std::thread;
 
     struct Loopback(SocketAddr, SocketAddr);
@@ -454,8 +455,7 @@ fn delegation_then_truncated_udp_then_tcp_then_cache_hit() {
     }
 
     let limit = Duration::from_secs(3);
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let child = UdpSocket::bind(listener.local_addr().unwrap()).unwrap();
+    let (listener, child) = support::loopback_pair();
     let root = UdpSocket::bind("127.0.0.1:0").unwrap();
     let transport = Loopback(root.local_addr().unwrap(), child.local_addr().unwrap());
     let config = Config {
@@ -636,4 +636,162 @@ fn private_reverse_override_is_narrow_and_uses_whole_labels() {
         );
         assert_eq!(history.lock().unwrap().len(), if forward { 8 } else { 6 });
     }
+}
+
+#[test]
+fn nameserver_cname_is_skipped_before_chasing_it_or_retrying_aaaa() {
+    let (resolver, history) = setup(
+        |server, q, ty| {
+            assert_eq!(ty, 1);
+            if *q == name("ns.other") {
+                let target = name("do-not-query.example");
+                return reply(
+                    q,
+                    ty,
+                    true,
+                    0,
+                    &[rr(q, Rdata::Cname((&target).into()))],
+                    &[],
+                    &[],
+                );
+            }
+            assert_eq!(*q, name("host.sub.test"));
+            if server == IpAddr::from(ROOT) {
+                referral(q, ty, "test", "ns.test", &PARENT)
+            } else {
+                assert_eq!(server, IpAddr::from(PARENT));
+                referral(q, ty, "sub.test", "ns.other", &OTHER)
+            }
+        },
+        8,
+    );
+    assert_eq!(
+        resolver.resolve(&name("host.sub.test"), 1).unwrap_err(),
+        ResolveError::AliasedNameserver
+    );
+    assert_eq!(history.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn ds_skips_the_cached_child_but_uses_the_cached_parent() {
+    let (resolver, history) = setup(
+        |server, q, ty| {
+            if server == IpAddr::from(ROOT) {
+                return referral(q, ty, "test", "ns.test", &PARENT);
+            }
+            if server == IpAddr::from(PARENT) {
+                if ty == 43 {
+                    let data = Rdata::Unknown {
+                        kind: 43,
+                        bytes: &[2; 36],
+                    };
+                    return reply(q, ty, true, 0, &[rr(q, data)], &[], &[]);
+                }
+                return referral(q, ty, "child.test", "ns.child.test", &CHILD);
+            }
+            assert_eq!(server, IpAddr::from(CHILD));
+            assert_eq!(ty, 1);
+            address(q, &OTHER)
+        },
+        6,
+    );
+    resolver.resolve(&name("www.child.test"), 1).unwrap();
+    let result = resolver.resolve(&name("CHILD.test"), 43).unwrap();
+    assert_eq!(result.status, Status::Positive);
+    assert!(
+        matches!(&result.records[..], [lemma::Value::Unknown { kind: 43, bytes }] if bytes.as_ref() == [2; 36])
+    );
+    let path: Vec<_> = history.lock().unwrap().iter().map(|s| s.0).collect();
+    assert_eq!(path, [ROOT, PARENT, CHILD, PARENT].map(IpAddr::from));
+}
+
+#[test]
+fn ds_cannot_follow_referral_across_its_own_cut() {
+    let (resolver, history) = setup(
+        |_, q, ty| referral(q, ty, "child.test", "ns.child.test", &CHILD),
+        4,
+    );
+    assert_eq!(
+        resolver.resolve(&name("child.test"), 43).unwrap_err(),
+        ResolveError::NoNameserver
+    );
+    assert_eq!(history.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn failed_cached_route_is_retired_even_when_roots_are_unavailable() {
+    let (resolver, history) = setup(
+        |server, q, ty| {
+            if *q == name("during.test") {
+                reply(q, ty, false, 2, &[], &[], &[])
+            } else if server == IpAddr::from(ROOT) {
+                referral(q, ty, "test", "ns.test", &PARENT)
+            } else {
+                address(q, &CHILD)
+            }
+        },
+        5,
+    );
+    resolver.resolve(&name("before.test"), 1).unwrap();
+    assert_eq!(
+        resolver.resolve(&name("during.test"), 1).unwrap_err(),
+        ResolveError::NoNameserver
+    );
+    resolver.resolve(&name("after.test"), 1).unwrap();
+    let path: Vec<_> = history.lock().unwrap().iter().map(|s| s.0).collect();
+    assert_eq!(
+        path,
+        [ROOT, PARENT, PARENT, ROOT, ROOT, PARENT].map(IpAddr::from)
+    );
+}
+
+#[test]
+fn late_failure_cannot_retire_another_lookups_new_route() {
+    use std::{sync::mpsc, thread};
+    let (entered, started) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let resume = Mutex::new(resume);
+    let limit = Duration::from_secs(3);
+    let (resolver, history) = setup(
+        |server, q, ty| {
+            if server == IpAddr::from(ROOT) {
+                if *q == name("slow.test") {
+                    return reply(q, ty, false, 2, &[], &[], &[]);
+                }
+                let ip = if *q == name("prime.test") {
+                    PARENT
+                } else {
+                    CHILD
+                };
+                return referral(q, ty, "test", "ns.test", &ip);
+            }
+            if server == IpAddr::from(PARENT) && *q != name("prime.test") {
+                if *q == name("slow.test") {
+                    entered.send(()).unwrap();
+                    resume.lock().unwrap().recv_timeout(limit).unwrap();
+                }
+                return reply(q, ty, false, 2, &[], &[], &[]);
+            }
+            address(q, &OTHER)
+        },
+        6,
+    );
+    resolver.resolve(&name("prime.test"), 1).unwrap();
+    thread::scope(|scope| {
+        let slow = scope.spawn(|| resolver.resolve(&name("slow.test"), 1));
+        started.recv_timeout(limit).unwrap();
+        let replacement = resolver.resolve(&name("replace.test"), 1);
+        release.send(()).unwrap();
+        replacement.unwrap();
+        assert_eq!(
+            slow.join().unwrap().unwrap_err(),
+            ResolveError::NoNameserver
+        );
+    });
+    resolver.resolve(&name("next.test"), 1).unwrap();
+    let path: Vec<_> = history.lock().unwrap().iter().map(|s| s.0).collect();
+    assert_eq!(
+        path,
+        [ROOT, PARENT, PARENT, PARENT, ROOT, CHILD, ROOT, CHILD].map(IpAddr::from)
+    );
 }

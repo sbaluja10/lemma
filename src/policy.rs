@@ -110,3 +110,9 @@ pub fn public(ip: IpAddr) -> bool {
         }
     }
 }
+
+/// RFC 4035 §3.1.4.1. A DS RRset belongs to the parent side of the cut.
+/// The caller has already established the candidate is an ancestor.
+pub fn eligible_cut(qtype: u16, query_len: usize, zone_len: usize) -> bool {
+    zone_len < query_len || (qtype != 43 && zone_len == query_len)
+}

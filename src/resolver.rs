@@ -56,6 +56,7 @@ pub enum ResolveError {
     Budget,
     Cycle,
     NoNameserver,
+    AliasedNameserver,
     UnsupportedType,
     InvalidConfig,
 }
@@ -65,6 +66,7 @@ impl std::fmt::Display for ResolveError {
             Self::Timeout => "resolution timed out",
             Self::Budget => "resolution work limit reached",
             Self::Cycle => "circular DNS dependency",
+            Self::AliasedNameserver => "nameserver target is a CNAME",
             Self::NoNameserver => "no usable nameserver response",
             Self::UnsupportedType => "unsupported DNS question type",
             Self::InvalidConfig => "invalid resolver configuration",
@@ -85,6 +87,12 @@ impl Default for Resolver<DnsTransport> {
     fn default() -> Self {
         Self::new(Config::default(), DnsTransport)
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Client,
+    Nameserver,
 }
 
 struct Work {
@@ -114,6 +122,7 @@ impl<T: Exchange> Resolver<T> {
             |answer: &Arc<Answer>| answer.status == Status::NxDomain && !answer.followed_alias,
             |error| match error {
                 ResolveError::NoNameserver
+                | ResolveError::AliasedNameserver
                 | ResolveError::Cycle
                 | ResolveError::Budget
                 | ResolveError::Timeout => Duration::from_secs(1),
@@ -152,7 +161,7 @@ impl<T: Exchange> Resolver<T> {
                     active: Vec::new(),
                     attempts: HashSet::new(),
                 };
-                let answer = self.search(name, qtype, &mut work)?;
+                let answer = self.search(name, qtype, Purpose::Client, &mut work)?;
                 let expires = answer.expires;
                 Ok((Arc::from(answer), expires))
             })
@@ -162,6 +171,7 @@ impl<T: Exchange> Resolver<T> {
         &self,
         name: &Name,
         qtype: u16,
+        purpose: Purpose,
         work: &mut Work,
     ) -> Result<Box<Answer>, ResolveError> {
         if let Some(local) = special::lookup(name, qtype, self.config.forward_private_zones) {
@@ -186,12 +196,18 @@ impl<T: Exchange> Resolver<T> {
             return Err(ResolveError::Budget);
         }
         work.active.push((name.clone(), qtype));
-        let result = self.walk(name, qtype, work);
+        let result = self.walk(name, qtype, purpose, work);
         work.active.pop();
         result
     }
 
-    fn walk(&self, name: &Name, qtype: u16, work: &mut Work) -> Result<Box<Answer>, ResolveError> {
+    fn walk(
+        &self,
+        name: &Name,
+        qtype: u16,
+        purpose: Purpose,
+        work: &mut Work,
+    ) -> Result<Box<Answer>, ResolveError> {
         let mut root = Delegation {
             zone: Name::ROOT,
             servers: self.config.roots.clone(),
@@ -202,11 +218,12 @@ impl<T: Exchange> Resolver<T> {
         root.servers.rotate_left(start);
         root.servers.reverse();
         let mut parents = Vec::new();
-        let mut cut = if let Some((zone, server)) = self.routes.closest(name) {
+        let mut hint = self.routes.closest(name, qtype);
+        let mut cut = if let Some(route) = &hint {
             parents.push(root);
             Delegation {
-                zone,
-                servers: vec![server],
+                zone: route.zone.clone(),
+                servers: vec![route.server],
                 external: Vec::new(),
                 expires: None,
             }
@@ -224,22 +241,20 @@ impl<T: Exchange> Resolver<T> {
             }
             let Some(server) = cut.servers.pop() else {
                 if let Some((ns, ty)) = cut.external.pop() {
-                    match self.search(&ns, ty, work) {
+                    match self.search(&ns, ty, Purpose::Nameserver, work) {
                         Ok(answer) => {
                             if ty == 1 && answer.status != Status::NxDomain {
                                 cut.external.push((ns.clone(), 28));
                             }
-                            if !answer.followed_alias {
-                                for ip in answer.addresses() {
-                                    self.add_server(&mut cut.servers, ip)
-                                }
-                                if !cut.servers.is_empty() {
-                                    cut.expires = cut.expires.map(|end| end.min(answer.expires));
-                                }
+                            for ip in answer.addresses() {
+                                self.add_server(&mut cut.servers, ip)
+                            }
+                            if !cut.servers.is_empty() {
+                                cut.expires = cut.expires.map(|end| end.min(answer.expires));
                             }
                         }
                         Err(e) => {
-                            if ty == 1 {
+                            if ty == 1 && e != ResolveError::AliasedNameserver {
                                 cut.external.push((ns, 28));
                             }
                             last = e
@@ -255,6 +270,7 @@ impl<T: Exchange> Resolver<T> {
             };
             // Do not repeat the same failed destination under another NS name.
             if !work.attempts.insert((name.clone(), qtype, server)) {
+                hint = None;
                 continue;
             }
             if !policy::charge(&mut work.remaining) {
@@ -262,31 +278,40 @@ impl<T: Exchange> Resolver<T> {
             }
             let deadline = now + self.config.attempt_timeout.min(work.deadline - now);
             let address = SocketAddr::new(server, self.config.port);
-            let packet = match self.transport.exchange(address, name, qtype, deadline) {
-                Ok(p) => p,
+            let step = match self.transport.exchange(address, name, qtype, deadline) {
+                Ok(packet) => parse_message(&packet)
+                    .ok()
+                    .and_then(|message| self.interpret(&message, name, qtype, &cut.zone)),
                 Err(e) => {
                     if e.kind() == std::io::ErrorKind::TimedOut {
-                        last = ResolveError::Timeout
+                        last = ResolveError::Timeout;
                     }
-                    continue;
+                    None
                 }
             };
+            // Only the initial candidate can be a cached hint. Retire it
+            // even if there is no time or budget left to revisit the roots.
+            if let Some(route) = hint.take() {
+                if step.is_none() {
+                    self.routes.forget(&route);
+                }
+            }
             if Instant::now() >= work.deadline {
                 return Err(ResolveError::Timeout);
             }
-            let Ok(message) = parse_message(&packet) else {
-                continue;
-            };
-            let Some(step) = self.interpret(&message, name, qtype, &cut.zone) else {
-                continue;
-            };
+            let Some(step) = step else { continue };
+            // RFC 2181 §10.3. An NS target cannot be an alias. Do not
+            // query its destination or use this reply to seed the route cache.
+            if purpose == Purpose::Nameserver && matches!(step, Step::Alias(..)) {
+                return Err(ResolveError::AliasedNameserver);
+            }
             if let Some(end) = cut.expires {
                 self.routes.remember(&cut.zone, server, end)
             }
             match step {
                 Step::Done(answer) => return Ok(answer),
                 Step::Alias(target, expires) => {
-                    let mut answer = self.search(&target, qtype, work)?;
+                    let mut answer = self.search(&target, qtype, purpose, work)?;
                     answer.expires = answer.expires.min(expires);
                     answer.followed_alias = true;
                     return Ok(answer);
@@ -336,12 +361,18 @@ impl<T: Exchange> Resolver<T> {
             }))),
             Decision::Alias(target, lifetime) => Some(Step::Alias(target, expires(lifetime))),
             Decision::Referral => self
-                .referral(message, name, zone)
+                .referral(message, name, qtype, zone)
                 .map(|d| Step::Delegate(Box::new(d))),
         }
     }
 
-    fn referral(&self, message: &Message<'_>, name: &Name, zone: &Name) -> Option<Delegation> {
+    fn referral(
+        &self,
+        message: &Message<'_>,
+        name: &Name,
+        qtype: u16,
+        zone: &Name,
+    ) -> Option<Delegation> {
         let mut child = None;
         let mut targets = Vec::new();
         let mut ttl = u32::MAX;
@@ -364,6 +395,9 @@ impl<T: Exchange> Resolver<T> {
         }
         let parent = zone;
         let zone = child?;
+        if !policy::eligible_cut(qtype, name.as_wire().len(), zone.as_wire().len()) {
+            return None;
+        }
         let external: Vec<_> = targets
             .iter()
             .filter(|ns| !policy::within(ns, &zone))

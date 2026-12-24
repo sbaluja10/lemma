@@ -6,11 +6,18 @@ The transport owns transaction matching. The resolver owns DNS semantics.
 
 - RES-01 — Follow a cut only when it is strictly below the current zone and
   is an ancestor of the question, including the question itself. Compare
-  whole labels with ASCII case folding (RFC 4343 §3).
+  whole labels with ASCII case folding (RFC 4343 §3). For DS (type 43),
+  skip the exact child zone in both the route cache and incoming referrals.
+  Only the parent side holds its DS RRset ([RFC 4035 §3.1.4.1](https://www.rfc-editor.org/rfc/rfc4035#section-3.1.4.1)).
+  DS payloads remain opaque. This selection rule provides no authentication.
 - RES-02 — Only use address glue for an exact NS target within the responding
   parent zone. Sibling glue can break cycles between delegations (RFC 9471
   §2.3). Resolve targets outside the parent independently. Additional data never becomes a
-  final answer by itself (RFC 2181 §5.4.1, RFC 9471 §2).
+  final answer by itself (RFC 2181 §5.4.1, RFC 9471 §2). An NS target
+  cannot be an alias ([RFC 2181 §10.3](https://www.rfc-editor.org/rfc/rfc2181#section-10.3)).
+  If independent address discovery returns a CNAME, discard that candidate
+  without following the alias or requesting its other address family.
+  Local name restrictions also apply to [nameserver targets](special-use-names.md).
 - RES-03 — Require authoritative IN answers matching the requested name
   and type. For other types, follow a CNAME from the requested owner by
   restarting the search. Discard unrelated answers. Retry another server on
@@ -32,6 +39,8 @@ An alias chain cannot extend the lifetime of the terminal record set.
 an endpoint supplied a usable response. The hint inherits the minimum
 of the delegation and address TTLs, including any address dependency.
 It never supplies an answer, and hits do not extend its lifetime.
+A failed exchange or unusable reply retires only the route instance tried
+by that caller. A newer publication for the same zone survives.
 The route table has its own limit equal to the configured answer capacity.
 Both caches are disabled when capacity is zero. DNSSEC validation and
 authoritative service are outside this interface.
@@ -67,7 +76,10 @@ Running a public recursive service requires additional protections.
 - RES-01 — For single-octet labels in a three-label query, a two-label
   candidate and one-label current zone, a closer cut matches exactly
   the query's last two labels after ASCII folding. A separate binary-label
-  case rejects a false suffix starting inside label data.
+  case rejects a false suffix starting inside label data. For every type
+  and pair of lengths, the DS eligibility check admits only a strictly
+  shorter candidate for DS and allows equal length for other types. This
+  check assumes the candidate already passed the suffix comparison.
 - RES-02 — For a one-label parent and two-label NS and owner, each label
   one arbitrary octet, glue selection requires both the parent suffix and
   the exact NS owner under ASCII folding. Separate checks cover every IPv4
