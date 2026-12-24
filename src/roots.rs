@@ -1,4 +1,4 @@
-//! Root hints from https://www.internic.net/domain/named.root (2026-12-23).
+//! Root hints from <https://www.internic.net/domain/named.root> (2026-12-23).
 use std::net::IpAddr;
 
 pub fn hints() -> Vec<IpAddr> {

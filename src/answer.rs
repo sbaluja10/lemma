@@ -5,8 +5,11 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {
+    /// The terminal name has records of the requested type.
     Positive,
+    /// There are no records of the requested type at the terminal name.
     NoData,
+    /// The terminal name does not exist.
     NxDomain,
 }
 
@@ -23,6 +26,7 @@ pub enum Value {
         preference: u16,
         exchange: Box<Name>,
     },
+    /// A service location. A root target signals that the service is unavailable.
     Srv {
         priority: u16,
         weight: u16,
@@ -51,8 +55,10 @@ pub struct ZoneInfo {
 
 #[derive(Clone, Debug)]
 pub struct Answer {
+    /// Terminal name after any CNAME or DNAME redirects.
     pub canonical_name: Name,
     pub status: Status,
+    /// Owned terminal records. Empty for both negative outcomes.
     pub records: Box<[Value]>,
     pub(crate) expires: Instant,
     pub(crate) followed_alias: bool,
@@ -63,6 +69,7 @@ impl Answer {
     pub fn remaining(&self) -> Duration {
         self.expires.saturating_duration_since(Instant::now())
     }
+    /// Iterate over A and AAAA data already in this answer without further queries.
     pub fn addresses(&self) -> impl Iterator<Item = IpAddr> + '_ {
         self.records.iter().filter_map(|value| match value {
             Value::A(ip) => Some(IpAddr::V4(*ip)),

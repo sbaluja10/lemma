@@ -20,13 +20,22 @@ use std::time::{Duration, Instant};
 
 const MAX_DEPTH: usize = 16;
 
+/// Upstream endpoints, work limits and local policy for one resolver.
+/// Use a fresh resolver when changing policy so cached answers stay isolated.
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// Trusted starting addresses. The default contains IPv4 and IPv6 root hints.
     pub roots: Vec<IpAddr>,
+    /// Destination port for every upstream server, normally 53.
     pub port: u16,
+    /// Overall time limit, including waits for other callers and dependencies.
     pub timeout: Duration,
+    /// Maximum time for one exchange, including any TCP fallback.
     pub attempt_timeout: Duration,
+    /// Shared exchange budget for the question, aliases and NS address lookups.
     pub max_exchanges: u16,
+    /// Slots shared by completed answers and active lookups. Route hints have
+    /// a separate limit of the same size. Zero disables both caches and coalescing.
     pub cache_capacity: usize,
     /// Permit learned non-public destinations only on trusted private DNS networks.
     pub allow_private: bool,
@@ -81,6 +90,25 @@ impl std::fmt::Display for ResolveError {
 }
 impl std::error::Error for ResolveError {}
 
+/// A blocking iterative resolver for Internet-class DNS questions.
+///
+/// Share one instance across requests to reuse cached answers and routes.
+/// The default transport uses classic DNS over UDP with TCP fallback.
+/// Responses are checked for a matching question but are not DNSSEC validated.
+///
+/// This example runs locally without contacting the public DNS.
+///
+/// ```
+/// use lemma::{Name, Resolver, Status};
+/// use std::net::{IpAddr, Ipv4Addr};
+///
+/// let resolver = Resolver::default();
+/// let name = Name::from_ascii("localhost.")?;
+/// let answer = resolver.resolve(&name, 1)?;
+/// assert_eq!(answer.status, Status::Positive);
+/// assert_eq!(answer.addresses().next(), Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub struct Resolver<T = DnsTransport> {
     config: Config,
     transport: T,
@@ -136,6 +164,7 @@ struct Delegation {
 }
 
 impl<T: Exchange> Resolver<T> {
+    /// Construct a resolver with empty caches. Configuration is checked on lookup.
     pub fn new(config: Config, transport: T) -> Self {
         let cache = Cache::with_policy(
             config.cache_capacity,
@@ -159,7 +188,14 @@ impl<T: Exchange> Resolver<T> {
         }
     }
 
-    /// Resolve a single absolute IN question. NXDOMAIN and NODATA are DNS outcomes.
+    /// Resolve one absolute IN question using its numeric type (A = 1, AAAA = 28).
+    /// NXDOMAIN and NODATA are successful DNS outcomes. Inspect [Answer::status]
+    /// before using the records. The result can outlive its cache entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [ResolveError] for unsupported question types, invalid configuration,
+    /// unresolved dependencies, exhausted limits or unusable upstream responses.
     pub fn resolve(&self, name: &Name, qtype: u16) -> Result<Arc<Answer>, ResolveError> {
         if matches!(qtype, 0 | 3 | 4 | 7..=9 | 14 | 41 | 249..=255 | 65535) {
             return Err(ResolveError::UnsupportedType);
