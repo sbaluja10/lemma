@@ -157,6 +157,14 @@ and reuse of the accepted answer after two more authorities send
 contradictory CNAME and NXDOMAIN responses. These scenarios do not prove full
 traversal or arbitrary response safety.
 
+The [four-server loopback test](../tests/hierarchy.rs) uses the real EDNS
+transport with a root, a parent and two child zones. Sixteen callers share
+an AAAA lookup. The first child requires a plain retry after FORMERR and
+returns a cross-zone CNAME. The second child requires TCP. The same
+resolver then reuses the target, queries the parent for DS and shares a
+direct NXDOMAIN across three types. The fixture expects eight UDP queries
+and one TCP query. Run it with `cargo test --locked --test hierarchy`.
+
 ### Active dependencies
 
 The [iteration harnesses](../proofs/iteration.rs) check RES-05 on every
