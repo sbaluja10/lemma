@@ -152,6 +152,74 @@ impl<V: Clone, E: Clone> Cache<V, E> {
         }
     }
 
+    /// Dependencies may use a completed lookup but must never wait for
+    /// another flight. Two leaders can depend on each other.
+    pub(crate) fn ready(&self, name: &Name, ty: u16, deadline: Instant) -> Option<Result<V, E>> {
+        let state = self.state.lock().unwrap();
+        let entry = state.ready.get(name)?.get(ty)?;
+        let expiry = entry.completed()?.expiry;
+        if lookup(Instant::now(), deadline, expiry) != Decision::Hit {
+            return None;
+        }
+        let ready = entry.clone();
+        drop(state);
+        Some(ready.completed()?.result.clone())
+    }
+
+    /// Opportunistically publish a completed dependency. Never evict a
+    /// live result, displace a conflicting answer or wait for capacity.
+    pub(crate) fn retain_dependency(
+        &self,
+        name: &Name,
+        ty: u16,
+        value: V,
+        expiry: Instant,
+        deadline: Instant,
+    ) {
+        let scope = if (self.nx)(&value) {
+            Scope::Name
+        } else {
+            Scope::Question
+        };
+        let key = (name.clone(), ty);
+        let mut state = self.state.lock().unwrap();
+        let now = Instant::now();
+        if lookup(now, deadline, Some(expiry)) != Decision::Hit {
+            return;
+        }
+        let bucket = state.ready.get(name);
+        let existing = bucket.and_then(|b| b.get(ty)).map(|entry| {
+            entry
+                .completed()
+                .unwrap()
+                .expiry
+                .is_some_and(|end| now < end)
+        });
+        let victim = match policy::dependency(
+            self.capacity,
+            state.count + state.flights.len(),
+            state.flights.contains_key(&key),
+            scope,
+            bucket.map_or(0, Bucket::len),
+            existing,
+        ) {
+            policy::Dependency::Skip => return,
+            policy::Dependency::Insert => None,
+            policy::Dependency::ReplaceExpired => Some(state.evict(name, ty)),
+        };
+        let entry = Arc::new(Flight {
+            done: Condvar::new(),
+            outcome: OnceLock::from(Some(Outcome {
+                result: Ok(value),
+                expiry: Some(expiry),
+            })),
+        });
+        let retired = state.publish(key, scope, true, &entry, now);
+        debug_assert!(retired.is_none());
+        drop(state);
+        drop(victim);
+    }
+
     pub(crate) fn get_or_resolve(
         &self,
         name: &Name,

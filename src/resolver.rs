@@ -118,7 +118,7 @@ struct ProbeResult {
 
 #[derive(Clone)]
 enum Step {
-    Done(Box<Answer>),
+    Done(Arc<Answer>),
     Alias(Box<Name>, Instant),
     Dname(Box<Name>, Instant),
     TooLong,
@@ -184,7 +184,7 @@ impl<T: Exchange> Resolver<T> {
                 };
                 let answer = self.search(name, qtype, Purpose::Client, &mut work)?;
                 let expires = answer.expires;
-                Ok((Arc::from(answer), expires))
+                Ok((answer, expires))
             })
     }
 
@@ -194,7 +194,7 @@ impl<T: Exchange> Resolver<T> {
         qtype: u16,
         purpose: Purpose,
         work: &mut Work,
-    ) -> Result<Box<Answer>, ResolveError> {
+    ) -> Result<Arc<Answer>, ResolveError> {
         if let Some(local) = special::lookup(name, qtype, self.config.forward_private_zones) {
             let (status, records) = match local {
                 Local::LoopbackV4 => (Status::Positive, vec![Value::A(Ipv4Addr::LOCALHOST)]),
@@ -202,7 +202,7 @@ impl<T: Exchange> Resolver<T> {
                 Local::NoData => (Status::NoData, vec![]),
                 Local::NxDomain => (Status::NxDomain, vec![]),
             };
-            return Ok(Box::new(Answer {
+            return Ok(Arc::new(Answer {
                 canonical_name: name.clone(),
                 status,
                 records: records.into_boxed_slice(),
@@ -216,10 +216,30 @@ impl<T: Exchange> Resolver<T> {
         if work.active.len() >= MAX_DEPTH {
             return Err(ResolveError::Budget);
         }
+        let dependency = !work.active.is_empty() && self.config.cache_capacity != 0;
+        if dependency {
+            if let Some(result) = self.cache.ready(name, qtype, work.deadline) {
+                let answer = result?;
+                if purpose == Purpose::Nameserver && answer.followed_alias {
+                    return Err(ResolveError::AliasedNameserver);
+                }
+                return Ok(answer);
+            }
+        }
         work.active.push((name.clone(), qtype));
         let result = self.walk(name, qtype, purpose, work);
         work.active.pop();
-        result
+        let answer = result?;
+        if dependency {
+            self.cache.retain_dependency(
+                name,
+                qtype,
+                answer.clone(),
+                answer.expires,
+                work.deadline,
+            );
+        }
+        Ok(answer)
     }
 
     fn walk(
@@ -228,7 +248,7 @@ impl<T: Exchange> Resolver<T> {
         qtype: u16,
         purpose: Purpose,
         work: &mut Work,
-    ) -> Result<Box<Answer>, ResolveError> {
+    ) -> Result<Arc<Answer>, ResolveError> {
         let mut root = Delegation {
             zone: Name::ROOT,
             servers: self.config.roots.clone(),
@@ -371,7 +391,7 @@ impl<T: Exchange> Resolver<T> {
                             .expect("probe uses a strict suffix");
                     }
                     if qtype == 5 {
-                        return Ok(Box::new(Answer {
+                        return Ok(Arc::new(Answer {
                             canonical_name: name.clone(),
                             status: Status::Positive,
                             records: Box::new([Value::Cname(target)]),
@@ -401,10 +421,12 @@ impl<T: Exchange> Resolver<T> {
         qtype: u16,
         expires: Instant,
         work: &mut Work,
-    ) -> Result<Box<Answer>, ResolveError> {
+    ) -> Result<Arc<Answer>, ResolveError> {
         let mut answer = self.search(target, qtype, Purpose::Client, work)?;
-        answer.expires = answer.expires.min(expires);
-        answer.followed_alias = true;
+        // The target may also be cached under its own name and TTL.
+        let alias = Arc::make_mut(&mut answer);
+        alias.expires = alias.expires.min(expires);
+        alias.followed_alias = true;
         Ok(answer)
     }
 
@@ -475,7 +497,7 @@ impl<T: Exchange> Resolver<T> {
             qtype,
             zone,
         )? {
-            Decision::Complete(status, records, lifetime) => Some(Step::Done(Box::new(Answer {
+            Decision::Complete(status, records, lifetime) => Some(Step::Done(Arc::new(Answer {
                 canonical_name: name.clone(),
                 status,
                 records: records.into_boxed_slice(),

@@ -59,3 +59,37 @@ pub fn publication(scope: Scope, has_nx: bool, fresh: bool) -> (bool, bool) {
 pub fn bounded_failure_ttl(ttl: std::time::Duration) -> std::time::Duration {
     ttl.min(std::time::Duration::from_secs(300))
 }
+
+/// A nested result can replace one expired match or use a vacant slot.
+/// Name-wide publication must not clear a different ready question.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Dependency {
+    Skip,
+    Insert,
+    ReplaceExpired,
+}
+
+pub fn dependency(
+    capacity: usize,
+    occupied: usize,
+    has_flight: bool,
+    scope: Scope,
+    same_name: usize,
+    existing_fresh: Option<bool>,
+) -> Dependency {
+    use self::Dependency::*;
+    if has_flight
+        || scope == Scope::Failure
+        || existing_fresh == Some(true)
+        || (scope == Scope::Name && same_name > usize::from(existing_fresh.is_some()))
+    {
+        return Skip;
+    }
+    if existing_fresh.is_some() {
+        ReplaceExpired
+    } else if occupied < capacity {
+        Insert
+    } else {
+        Skip
+    }
+}

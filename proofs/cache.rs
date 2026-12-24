@@ -89,3 +89,45 @@ fn finite_failure_lifetime() {
         assert_eq!(bounded, ttl);
     }
 }
+
+#[kani::proof]
+fn dependency_admission() {
+    use policy::{dependency, Dependency::*, Scope};
+    let capacity: usize = kani::any();
+    let occupied: usize = kani::any();
+    let same: usize = kani::any();
+    let existing: Option<bool> = kani::any();
+    let flight: bool = kani::any();
+    kani::assume(same <= occupied && occupied <= capacity);
+    kani::assume(existing.is_none() || same > 0);
+    let name_wide: bool = kani::any();
+    let scope = if name_wide {
+        Scope::Name
+    } else {
+        Scope::Question
+    };
+    let decision = dependency(capacity, occupied, flight, scope, same, existing);
+    let conflict = if existing.is_some() {
+        same > 1
+    } else {
+        same > 0
+    };
+    let allowed = !flight && !(name_wide && conflict);
+    assert_eq!(
+        decision == ReplaceExpired,
+        allowed && existing == Some(false)
+    );
+    assert_eq!(
+        decision == Insert,
+        allowed && existing.is_none() && occupied < capacity
+    );
+    if decision != Skip {
+        assert!(existing != Some(true));
+        let after = occupied - usize::from(decision == ReplaceExpired) + 1;
+        assert!(after <= capacity);
+    }
+    assert_eq!(
+        dependency(capacity, occupied, flight, Scope::Failure, same, existing),
+        Skip
+    );
+}

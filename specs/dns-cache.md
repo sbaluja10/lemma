@@ -1,9 +1,8 @@
 # DNS lookup cache
 
-[Cache](../src/cache.rs) stores complete top-level IN lookup results. The
-resolver supplies a validated value and its absolute monotonic expiry. It
-must resolve dependencies outside this cache so a leader never waits for
-its own flight or for capacity it holds.
+[Cache](../src/cache.rs) stores complete IN lookup results. The resolver
+supplies a validated value and its absolute monotonic expiry. Only
+top-level calls wait for capacity or join a pending lookup.
 
 ## DNS requirements
 
@@ -54,13 +53,33 @@ control retries at individual servers or ancestor zones.
   The synchronous resolver must enforce its own I/O deadline. The cache
   discards late completions and cannot interrupt a blocked closure.
 
+## Alias and nameserver dependencies
+
+A nested lookup checks for a completed entry, including a name-wide
+NXDOMAIN or a cached error. It never joins another flight or waits for a
+free slot. Two active leaders can depend on each other, and a single
+leader may hold the only available slot. Independent nested lookups may
+therefore duplicate work. They share the initiating caller's budget.
+
+A fresh nested DNS result may use an empty slot or replace one expired
+match. It cannot evict live data, override a different typed entry with
+NXDOMAIN or replace an active lookup for the same key. Failed nested
+attempts are not independently published. Their deadlines, cycle status
+and remaining work can differ from a direct lookup. Successful target
+answers retain their original expiry when the alias owner receives a
+shorter TTL. An alias used as a nameserver address remains ineligible
+even if a client has already followed it.
+
 ## Verification
 
 Run `kani proofs/cache.rs` for the production [policy](../src/cache_policy.rs).
 The harnesses check strict time comparisons over arbitrary integer ticks
 and bounded admission and publication over valid counts, including
 overflow boundaries. They also check publication conflicts and the
-five-minute failure limit. They assume an ordered clock and consistent counts.
+five-minute failure limit. The dependency admission harness verifies
+the post-insertion capacity bound, exclusion of failures, and protection
+of active and conflicting entries over arbitrary consistent counts.
+These checks assume an ordered clock and consistent counts.
 
 Run `cargo test --lib cache::` for key matching, expiry, capacity, independent
 leaders, coalescing, failure caching, NXDOMAIN races, panic recovery and

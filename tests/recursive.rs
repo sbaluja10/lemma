@@ -404,14 +404,27 @@ fn direct_nxdomain_is_name_wide_but_alias_negatives_are_typed() {
             Status::NxDomain
         );
     }
-    assert_eq!(history.lock().unwrap().len(), 4);
+    // The alias is question-specific. Its target is directly absent.
+    assert_eq!(
+        history
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, n, t)| (n.clone(), *t))
+            .collect::<Vec<_>>(),
+        [
+            (name("alias.test"), 1),
+            (name("missing.other"), 1),
+            (name("alias.test"), 28)
+        ]
+    );
     for ty in [1, 28] {
         assert_eq!(
             resolver.resolve(&name("missing.other"), ty).unwrap().status,
             Status::NxDomain
         );
     }
-    assert_eq!(history.lock().unwrap().len(), 5);
+    assert_eq!(history.lock().unwrap().len(), 3);
 }
 
 #[test]
@@ -1248,7 +1261,21 @@ fn dname_rejects_conflicting_cname_and_bounds_zero_ttl() {
         assert!(a.remaining().is_zero());
         assert_eq!(a.canonical_name, name("ok.b.example"));
     }
-    assert_eq!(history.lock().unwrap().len(), 5);
+    assert_eq!(
+        history
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, q, _)| q.clone())
+            .collect::<Vec<_>>(),
+        [
+            "wrong.a.example",
+            "ok.a.example",
+            "ok.b.example",
+            "ok.a.example"
+        ]
+        .map(name)
+    );
 }
 
 #[test]
@@ -1311,4 +1338,100 @@ fn dname_during_minimisation_restores_hidden_labels() {
         path,
         ["old", "a.old", "new", "a.new", "hidden.a.new"].map(name)
     );
+}
+
+#[test]
+fn aliases_share_a_target_without_shortening_its_lifetime() {
+    let (resolver, history) = setup(
+        |_, q, ty| {
+            let target = name("target.example");
+            if *q == target {
+                return address(q, &CHILD);
+            }
+            let mut alias = rr(q, Rdata::Cname((&target).into()));
+            alias.ttl = 2;
+            reply(q, ty, true, 0, &[alias], &[], &[])
+        },
+        3,
+    );
+    for q in ["one.example", "two.example"] {
+        let a = resolver.resolve(&name(q), 1).unwrap();
+        assert!(a.remaining() <= Duration::from_secs(2));
+        assert_eq!(a.canonical_name, name("target.example"));
+    }
+    let direct = resolver.resolve(&name("TARGET.example"), 1).unwrap();
+    assert!(direct.remaining() > Duration::from_secs(2));
+    assert_eq!(history.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn nested_lookup_never_waits_for_the_only_cache_slot() {
+    let resolver = Resolver::new(
+        Config {
+            cache_capacity: 1,
+            timeout: Duration::from_secs(2),
+            ..Config::default()
+        },
+        Network {
+            history: History::default(),
+            respond: |_: IpAddr, q: &Name, ty: u16| {
+                let target = name("target.example");
+                if *q == target {
+                    address(q, &CHILD)
+                } else {
+                    reply(
+                        q,
+                        ty,
+                        true,
+                        0,
+                        &[rr(q, Rdata::Cname((&target).into()))],
+                        &[],
+                        &[],
+                    )
+                }
+            },
+        },
+    );
+    assert_eq!(
+        resolver.resolve(&name("alias.example"), 1).unwrap().status,
+        Status::Positive
+    );
+}
+
+#[test]
+fn nameserver_dependencies_do_not_follow_previously_cached_aliases() {
+    let (resolver, history) = setup(
+        |server, q, ty| {
+            let target = name("actual.other");
+            if *q == name("ns.other") {
+                return reply(
+                    q,
+                    ty,
+                    true,
+                    0,
+                    &[rr(q, Rdata::Cname((&target).into()))],
+                    &[],
+                    &[],
+                );
+            }
+            if *q == target {
+                return address(q, &CHILD);
+            }
+            if server == IpAddr::from(ROOT) {
+                referral(q, ty, "test", "ns.test", &PARENT)
+            } else {
+                referral(q, ty, "sub.test", "ns.other", &CHILD)
+            }
+        },
+        8,
+    );
+    assert_eq!(
+        resolver.resolve(&name("ns.other"), 1).unwrap().status,
+        Status::Positive
+    );
+    assert_eq!(
+        resolver.resolve(&name("host.sub.test"), 1).unwrap_err(),
+        ResolveError::AliasedNameserver
+    );
+    assert_eq!(history.lock().unwrap().len(), 4);
 }
