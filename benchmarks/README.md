@@ -1,4 +1,9 @@
-# DNS codec performance
+# DNS performance
+
+See [full resolver comparisons](resolvers.md) for the current loopback
+results with Hickory and Unbound. The codec measurements follow.
+
+## DNS codec performance
 
 The performance goals are zero heap allocations for fixed header operations
 and no unexplained increases in time per operation. Kani remains the correctness

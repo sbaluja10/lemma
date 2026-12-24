@@ -1,4 +1,4 @@
-//! Isolated two-server hierarchy. All network traffic goes to loopback.
+//! Isolated multi-server hierarchy. All network traffic goes to loopback.
 use hickory_proto::{
     op::Query,
     rr::{Name as HName, RData, RecordType},
@@ -25,23 +25,23 @@ use std::{
     time::Instant,
 };
 const ROOT: [u8; 4] = [192, 0, 2, 1];
-const CHILD: [u8; 4] = [192, 0, 2, 2];
-const ANSWER: [u8; 4] = [93, 184, 216, 34];
+const ZONES: [&str; 4] = [".", "bench.", "child.bench.", "site.child.bench."];
+
+fn address(level: usize) -> [u8; 4] {
+    [192, 0, 2, level as u8 + 1]
+}
 
 #[derive(Clone)]
 struct Route {
-    root: SocketAddr,
-    child: SocketAddr,
+    servers: Arc<[SocketAddr]>,
     runtime: TokioRuntimeProvider,
 }
 impl Route {
     fn local(&self, ip: IpAddr) -> SocketAddr {
-        if ip == IpAddr::from(ROOT) {
-            self.root
-        } else {
-            assert_eq!(ip, IpAddr::from(CHILD));
-            self.child
-        }
+        let level = (0..self.servers.len())
+            .find(|&i| ip == IpAddr::from(address(i)))
+            .unwrap();
+        self.servers[level]
     }
 }
 impl ConnectionProvider for Route {
@@ -84,14 +84,19 @@ fn rr<'a>(owner: &'a Name, data: Rdata<'a>) -> Record<'a> {
     }
 }
 
-fn serve(root: bool, counter: Arc<AtomicUsize>) -> SocketAddr {
+fn serve(level: usize, depth: usize, counters: Arc<[AtomicUsize]>) -> SocketAddr {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let addr = socket.local_addr().unwrap();
     thread::spawn(move || {
         let mut input = [0; 2048];
         let mut output = [0; 2048];
-        let zone = Name::from_ascii("bench.").unwrap();
-        let ns = Name::from_ascii("ns.bench.").unwrap();
+        let zone = Name::from_ascii(ZONES[level]).unwrap();
+        let ns = Name::from_labels(std::iter::once(b"ns".as_slice()).chain(zone.labels())).unwrap();
+        let next = (level + 1).min(depth);
+        let child = Name::from_ascii(ZONES[next]).unwrap();
+        let child_ns = Name::from_ascii(&format!("ns.{}", ZONES[next])).unwrap();
+        let here = address(level);
+        let there = address(next);
         loop {
             let (n, peer) = socket.recv_from(&mut input).unwrap();
             let Ok(message) = parse_message(&input[..n]) else {
@@ -100,12 +105,25 @@ fn serve(root: bool, counter: Arc<AtomicUsize>) -> SocketAddr {
             let Some(q) = message.questions().next() else {
                 continue;
             };
-            counter.fetch_add(1, Ordering::Relaxed);
+            counters[level].fetch_add(1, Ordering::Relaxed);
             let host = Name::from_labels(q.name.labels()).unwrap();
             let mut header = Header::response_to(&message.header());
-            let delegation = rr(&zone, Rdata::Ns((&ns).into()));
-            let glue = rr(&ns, Rdata::A(&CHILD));
-            let a = rr(&host, Rdata::A(if host == ns { &CHILD } else { &ANSWER }));
+            let refer = level < depth && host != zone && host != ns;
+            let (owner, server, ip) = if refer {
+                (&child, &child_ns, &there)
+            } else {
+                (&zone, &ns, &here)
+            };
+            let delegation = rr(owner, Rdata::Ns(server.into()));
+            let glue = rr(server, Rdata::A(ip));
+            let label = host.labels().next().unwrap_or_default();
+            let id = std::str::from_utf8(label)
+                .unwrap()
+                .get(4..)
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or_default();
+            let answer = [93, 184, (id >> 8) as u8, id as u8];
+            let a = rr(&host, Rdata::A(if host == ns { &here } else { &answer }));
             let soa = rr(
                 &zone,
                 Rdata::Soa(Soa {
@@ -118,10 +136,10 @@ fn serve(root: bool, counter: Arc<AtomicUsize>) -> SocketAddr {
                     minimum: 30,
                 }),
             );
-            header.flags.authoritative = !root;
-            let size = if root {
+            header.flags.authoritative = !refer;
+            let size = if refer {
                 write_message(&mut output, header, &[q], &[], &[delegation], &[glue])
-            } else if q.qtype == 1 {
+            } else if q.qtype == 1 && host != zone {
                 write_message(&mut output, header, &[q], &[a], &[], &[])
             } else if q.qtype == 2 && host == zone {
                 write_message(&mut output, header, &[q], &[delegation], &[], &[glue])
@@ -142,10 +160,20 @@ fn main() {
     runtime.block_on(run());
 }
 async fn run() {
-    let counter = Arc::new(AtomicUsize::new(0));
+    let depth = if std::env::var_os("LEMMA_DEEP").is_some() {
+        3
+    } else {
+        1
+    };
+    let quick = std::env::var_os("LEMMA_SMOKE").is_some();
+    let counters: Arc<[AtomicUsize]> = (0..=depth).map(|_| AtomicUsize::new(0)).collect();
+    let snapshot = || {
+        std::array::from_fn::<_, 4, _>(|i| counters.get(i).map_or(0, |c| c.load(Ordering::Relaxed)))
+    };
     let route = Route {
-        root: serve(true, counter.clone()),
-        child: serve(false, counter.clone()),
+        servers: (0..=depth)
+            .map(|i| serve(i, depth, counters.clone()))
+            .collect(),
         runtime: TokioRuntimeProvider::default(),
     };
     let config = Config {
@@ -163,12 +191,16 @@ async fn run() {
         options.allow_server.push("192.0.2.0/24".parse().unwrap());
         Recursor::with_options(&config.roots, options, route.clone()).unwrap()
     };
-    println!("round,workload,library,lookups,datagrams,median_ns,p95_ns");
-    for round in 0..=7 {
+    println!("round,workload,library,lookups,datagrams,median_ns,p95_ns,root,bench,child,site");
+    for round in 0..=if quick { 1 } else { 9 } {
         for (workload, n) in [("cold", 128), ("same_zone", 256), ("hit", 8192)] {
             // Rotate the first participant between rounds. Keep the default
             // and minimised runs on independent resolvers and caches.
-            let participants = ["lemma", "lemma_minimised", "hickory"];
+            let n = if quick { 4 } else { n };
+            let mut participants = ["lemma", "lemma_minimised", "hickory"];
+            if std::env::var_os("LEMMA_REVERSE").is_some() {
+                participants.reverse();
+            }
             for i in 0..participants.len() {
                 let library = participants[(i + round) % participants.len()];
                 let use_lemma = library != "hickory";
@@ -176,7 +208,7 @@ async fn run() {
                 let mut samples = Vec::with_capacity(n);
                 let mut lemma = new_lemma(minimise);
                 let mut hickory = new_hickory();
-                let mut datagrams = 0;
+                let mut stages = [0usize; 4];
                 for j in 0..=n {
                     if workload == "cold" && j != 0 {
                         if use_lemma {
@@ -189,14 +221,11 @@ async fn run() {
                     if workload != "hit" {
                         tokio::task::yield_now().await;
                     }
-                    let text = if workload == "hit" {
-                        "www.bench.".to_owned()
-                    } else {
-                        format!("host{j}.bench.")
-                    };
+                    let id = if workload == "hit" { 0 } else { j };
+                    let text = format!("host{id}.{}", ZONES[depth]);
                     let host = Name::from_ascii(&text).unwrap();
                     let query = Query::query(HName::from_ascii(&text).unwrap(), RecordType::A);
-                    let before = counter.load(Ordering::Relaxed);
+                    let before = snapshot();
                     let start = Instant::now();
                     let ip = if use_lemma {
                         let answer = lemma.resolve(&host, 1).unwrap();
@@ -212,12 +241,24 @@ async fn run() {
                         IpAddr::from(a.0)
                     };
                     let elapsed = start.elapsed().as_nanos();
-                    assert_eq!(ip, IpAddr::from(ANSWER));
+                    assert_eq!(ip, IpAddr::from([93, 184, (id >> 8) as u8, id as u8]));
+                    let after = snapshot();
+                    if workload == "cold" || j == 0 {
+                        assert!(
+                            (0..=depth).all(|k| after[k] > before[k]),
+                            "{library} skipped a referral"
+                        );
+                    }
                     if j > 0 {
+                        assert_eq!(after[depth] > before[depth], workload != "hit");
                         samples.push(elapsed);
-                        datagrams += counter.load(Ordering::Relaxed) - before;
+                        for k in 0..=depth {
+                            stages[k] += after[k] - before[k];
+                        }
                     }
                 }
+                let datagrams: usize = stages.iter().sum();
+                let [root, bench, child, site] = stages;
                 if workload == "hit" {
                     assert_eq!(datagrams, 0)
                 } else {
@@ -226,8 +267,8 @@ async fn run() {
                 samples.sort_unstable();
                 if round > 0 {
                     println!(
-                        "{round},{workload},{library},{n},{datagrams},{},{}",
-                        samples[n / 2],
+                        "{round},{workload},{library},{n},{datagrams},{},{},{root},{bench},{child},{site}",
+                        samples[(n - 1) / 2],
                         samples[(n * 95).div_ceil(100) - 1]
                     );
                 }

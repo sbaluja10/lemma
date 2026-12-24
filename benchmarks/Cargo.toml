@@ -40,3 +40,14 @@ harness = false
 [[bench]]
 name = "cache"
 harness = false
+
+[features]
+unbound = ["dep:cc"]
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+
+[[bench]]
+name = "resolvers"
+harness = false
+required-features = ["unbound"]

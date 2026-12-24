@@ -681,6 +681,7 @@ dependencies = [
 name = "lemma-benchmarks"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "divan",
  "dns-parser",
  "domain",

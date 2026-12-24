@@ -198,6 +198,7 @@ allocations. Four Rust libraries are compared on header fields. Three are
 compared on name decoding and IPv4 answer extraction. The benchmark package
 keeps comparison libraries out of Lemma's dependency graph.
 
-The [recursive resolver benchmark](benchmarks/README.md#recursive-resolution)
-compares cold lookups, same-zone lookups and cache hits with Hickory Recursor
-against a private two-server loopback hierarchy.
+The [resolver benchmarks](benchmarks/resolvers.md) compare Lemma with
+Hickory Recursor across one and three delegations. A separate loopback
+suite adds libunbound for address, alias, negative and cached lookups.
+Each run records latency and upstream query counts.
