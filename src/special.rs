@@ -31,6 +31,17 @@ pub(crate) fn lookup_with(
         suffix = [suffix[1], label];
     }
     let [second, last] = suffix;
+    classify_last(last, qtype, forward_private_zones, || {
+        reverse_lookup(name, second, qtype)
+    })
+}
+
+pub(crate) fn classify_last(
+    last: &[u8],
+    qtype: u16,
+    forward_private_zones: bool,
+    reverse_lookup: impl FnOnce() -> Option<Local>,
+) -> Option<Local> {
     if last.eq_ignore_ascii_case(b"localhost") {
         return Some(match qtype {
             1 => Local::LoopbackV4,
@@ -46,7 +57,7 @@ pub(crate) fn lookup_with(
             return Some(Local::NxDomain);
         }
         if last.eq_ignore_ascii_case(b"arpa") {
-            return reverse_lookup(name, second, qtype);
+            return reverse_lookup();
         }
     }
     None

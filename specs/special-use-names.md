@@ -26,7 +26,10 @@ bit. Localhost PTR mappings are outside this empty-zone policy.
 - IPv4 includes the RFC 1918 blocks, 0/8, 127/8, 169.254/16, all three
   TEST-NET blocks, the limited broadcast address and shared 100.64/10.
 - IPv6 includes the unspecified and loopback addresses, fd00::/8,
-  fe80::/10 and 2001:db8::/32. Match whole nibble labels in reverse order.
+  fe80::/10, 2001:db8::/32 and 3fff::/20. Match whole nibble labels in
+  reverse order. Serving an empty zone at `0.f.f.f.3.ip6.arpa.` is a local
+  policy for the [RFC 9637 §6](https://www.rfc-editor.org/rfc/rfc9637#section-6)
+  documentation prefix.
 
 Set `Config::forward_private_zones` only with trusted private roots that
 handle these questions locally. This single switch delegates all listed
@@ -42,8 +45,12 @@ does not cover all special-use registrations or multicast DNS.
 
 ## Evidence
 
-[Six Kani harnesses](../proofs/special.rs) exercise the production policy.
+[Kani harnesses](../proofs/special.rs) exercise the production policy.
 
+- For every 0–63 byte final label, type and forwarding flag, the classifier
+  either returns the specified local result, delegates to the reverse
+  handler for ARPA, or declines to answer. This assumes the caller supplied
+  the final label. The empty slice stands for root.
 - For every type, forwarding flag, two-byte prefix label and ASCII casing
   of localhost, the selected result matches the type table.
 - With arbitrary two-byte prefix labels, types and forwarding flags, fixed
@@ -54,11 +61,12 @@ does not cover all special-use registrations or multicast DNS.
 - The shared subnet check accepts exactly decimal 64–127 for arbitrary
   two- and three-byte labels without leading zeroes.
 - For three single-octet labels in network order, the IPv6 check recognizes
-  the local and link-local prefixes in either ASCII case.
+  the local and link-local prefixes in either ASCII case. A separate
+  five-label check accepts the documentation prefix 3fff0 exactly.
 - For every type and apex flag the empty-zone answer follows the table
   above. This assumes correct selection of the zone.
 
-The forward-name proofs assert that no reverse lookup is invoked. Tests
+The forward-name fixtures assert that no reverse lookup is invoked. Tests
 cover the connection from full reverse names to the individual predicates,
 including both 32-nibble IPv6 names and adjacent public ranges.
 

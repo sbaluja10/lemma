@@ -29,7 +29,7 @@ Unlinked harnesses can check additional implementation invariants.
 | HDR-R05 | Direct | reply_echoes_query_fields | Every query header at the reply constructor. |
 | NAM-R01 | Partial | every_name_token decodes_maximum_label | All token widths, selected complete names. |
 | NAM-R02 | Partial | label_and_name_limits encodes_maximum_label decodes_maximum_label | Length arithmetic and one maximum label, not arbitrary compositions. |
-| NAM-R03 | Partial | expands_binary_suffix active_question_cycle | Selected binary labels and actual one-label equality. Hashing is separate. |
+| NAM-R03 | Partial | expands_binary_suffix active_question_cycle flight_key_identity | Selected binary labels, single-octet label equality and hash input. |
 | NAM-R04 | Partial | pointer_targets_strictly_decrease pointer_encoding_is_lossless rejects_a_label_pointer_cycle compresses_an_entire_name | Pointer arithmetic and bounded layouts. |
 | NAM-R05 | Partial | expands_binary_suffix compresses_an_entire_name | Two concrete layouts with arbitrary label octets. |
 
@@ -76,11 +76,11 @@ Unlinked harnesses can check additional implementation invariants.
 | CAC-R05 | Partial | cache_scope_and_failure_lifetime finite_failure_lifetime freshness_and_deadline | Error lifetimes and freshness. Excludes storage under contention. |
 | CAC-R06 | Partial | zone_outage_requires_all_failures ds_stays_on_parent_side route_publication apex_glue_selection | Outage trigger, DS eligibility, expiry and replacement policy. Excludes actual map mutation and concurrent recovery. |
 | CAC-R07 | Partial | bounded_admission consistent_publication dependency_admission paired_bucket_eviction | Capacity arithmetic starting at consistent counts. No lock or map mutation proof. |
-| LOC-01 | Partial | loopback_by_type | Two-byte prefix and all ASCII casings of localhost. |
-| LOC-02 | Partial | no_public_resolution | One mixed-case invalid suffix. |
-| LOC-03 | Partial | no_public_resolution | One mixed-case onion suffix. |
-| LOC-04 | Partial | no_public_resolution | One mixed-case test suffix and both forwarding settings. |
-| LOC-05 | Partial | private_subnet_boundaries shared_address_space ipv6_local_prefixes empty_zone_answers | Selected reverse ranges and every type at the apex decision. |
+| LOC-01 | Partial | loopback_by_type final_label_partition | All final labels, one prefix shape. Excludes network dispatch. |
+| LOC-02 | Partial | no_public_resolution final_label_partition | All final labels, one prefix shape. Excludes network dispatch. |
+| LOC-03 | Partial | no_public_resolution final_label_partition | All final labels, one prefix shape. Excludes network dispatch. |
+| LOC-04 | Partial | no_public_resolution final_label_partition | All final labels and both settings. Excludes network dispatch. |
+| LOC-05 | Partial | private_subnet_boundaries shared_address_space ipv6_local_prefixes documentation_reverse_prefix empty_zone_answers final_label_partition | Selected reverse ranges and every type at the apex decision. |
 
 ## [Transport](dns-transport.md) and [EDNS](edns.md)
 

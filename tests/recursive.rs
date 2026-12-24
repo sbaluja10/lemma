@@ -1489,6 +1489,7 @@ fn reverse_zones_keep_private_names_local_and_distinguish_the_apex() {
         "8.e.f.ip6.arpa",
         "B.E.F.ip6.arpa",
         "8.b.d.0.1.0.0.2.ip6.arpa",
+        "0.f.F.f.3.ip6.arpa",
         &loopback,
         &unspecified,
     ] {
@@ -1516,13 +1517,14 @@ fn reverse_zones_keep_private_names_local_and_distinguish_the_apex() {
         "c.e.f.ip6.arpa",
         "fd.ip6.arpa",
         "8.b.d.1.1.0.0.2.ip6.arpa",
+        "1.f.f.f.3.ip6.arpa",
     ] {
         assert_eq!(
             resolver.resolve(&name(public), 1).unwrap().status,
             Status::Positive
         );
     }
-    assert_eq!(history.lock().unwrap().len(), 6);
+    assert_eq!(history.lock().unwrap().len(), 7);
 }
 
 #[test]

@@ -100,3 +100,46 @@ fn ipv6_local_prefixes() {
     assert_eq!(depth == Some(2), first && b.to_ascii_lowercase() == b'd');
     assert!(matches!(depth, None | Some(2 | 3)));
 }
+
+// Arbitrary binary labels including the empty root. Compare with a
+// separate ASCII fold rather than repeating the production comparisons.
+#[kani::proof]
+#[kani::unwind(10)]
+fn final_label_partition() {
+    let bytes: [u8; 63] = kani::any();
+    let length: usize = kani::any();
+    kani::assume(length <= bytes.len());
+    let ty: u16 = kani::any();
+    let forward: bool = kani::any();
+    let mut reverse = false;
+    let actual = special::classify_last(&bytes[..length], ty, forward, || {
+        reverse = true;
+        Some(Local::ZoneNs)
+    });
+    let mut folded = [0; 9];
+    for i in 0..9 {
+        let b = bytes[i];
+        folded[i] = if b'A' <= b && b <= b'Z' { b + 32 } else { b };
+    }
+    let expected = match folded.get(..length) {
+        Some(b"localhost") if ty == 1 => Some(Local::LoopbackV4),
+        Some(b"localhost") if ty == 28 => Some(Local::LoopbackV6),
+        Some(b"localhost") => Some(Local::NoData),
+        Some(b"onion" | b"invalid") => Some(Local::NxDomain),
+        Some(b"test") if !forward => Some(Local::NxDomain),
+        Some(b"arpa") if !forward => Some(Local::ZoneNs),
+        _ => None,
+    };
+    assert_eq!(reverse, expected == Some(Local::ZoneNs));
+    assert_eq!(actual, expected);
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn documentation_reverse_prefix() {
+    let [a, b, c, d, e]: [u8; 5] = kani::any();
+    let parts = [&[a][..], &[b][..], &[c][..], &[d][..], &[e][..]];
+    let is_f = |x| x == b'f' || x == b'F';
+    let matches = a == b'3' && is_f(b) && is_f(c) && is_f(d) && e == b'0';
+    assert_eq!(special::reverse::ipv6(&parts) == Some(5), matches);
+}

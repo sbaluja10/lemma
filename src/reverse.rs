@@ -65,6 +65,9 @@ pub(crate) fn ipv6(parts: &[&[u8]]) -> Option<usize> {
         )
     {
         Some(3)
+    } else if prefix(b"3fff0") {
+        // Local empty zone for the RFC 9637 documentation block.
+        Some(5)
     } else if prefix(b"20010db8") {
         Some(8)
     } else if parts.len() >= 32
