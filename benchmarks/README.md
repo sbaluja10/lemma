@@ -216,3 +216,25 @@ time differences cannot be assigned to one change.
 A [second invocation](apple-m4-recursion-repeat.csv) gave 106.04 µs vs
 223.54 µs cold, 51.83 µs vs 150.13 µs for a new name in a primed zone,
 and 83 ns vs 250 ns cached (Lemma first throughout).
+
+### QNAME minimisation
+
+The current benchmark rotates three participants across rounds, with
+independent caches. [Run one](apple-m4-minimisation.csv) and
+[run two](apple-m4-minimisation-repeat.csv) use Lemma 2698ed5 on the same
+Apple M4. The table gives the median of seven round medians for each run.
+All three participants received the same names and returned the same address.
+
+| Workload | Lemma default | Lemma minimised | Hickory Recursor 0.26.4 |
+| --- | ---: | ---: | ---: |
+| Cold (µs) | 100.21 / 121.08 | 101.38 / 104.33 | 235.46 / 234.00 |
+| Same zone (µs) | 56.25 / 59.46 | 55.13 / 56.83 | 156.58 / 151.63 |
+| Cached (ns) | 83 / 83 | 83 / 83 | 292 / 291 |
+
+For this two-label hierarchy the first minimised question asks for
+`bench.` and gets the same delegation as the full question. Both Lemma
+configurations sent two datagrams per cold lookup, one per same-zone lookup
+and none on hits. Hickory sent three, two and zero respectively. These
+differences affect elapsed time. The fixture cannot estimate the cost of
+additional probes for deeper names or establish a consistent speed
+difference between the two Lemma configurations.

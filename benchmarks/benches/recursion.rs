@@ -153,7 +153,11 @@ async fn run() {
         allow_private: true,
         ..Config::default()
     };
-    let new_lemma = || Resolver::new(config.clone(), route.clone());
+    let new_lemma = |minimise_qname| {
+        let mut options = config.clone();
+        options.minimise_qname = minimise_qname;
+        Resolver::new(options, route.clone())
+    };
     let new_hickory = || {
         let mut options = RecursorOptions::default();
         options.allow_server.push("192.0.2.0/24".parse().unwrap());
@@ -162,17 +166,21 @@ async fn run() {
     println!("round,workload,library,lookups,datagrams,median_ns,p95_ns");
     for round in 0..=7 {
         for (workload, n) in [("cold", 128), ("same_zone", 256), ("hit", 8192)] {
-            for i in 0..2 {
-                let use_lemma = (i + round) % 2 == 0;
-                let library = if use_lemma { "lemma" } else { "hickory" };
+            // Rotate the first participant between rounds. Keep the default
+            // and minimised runs on independent resolvers and caches.
+            let participants = ["lemma", "lemma_minimised", "hickory"];
+            for i in 0..participants.len() {
+                let library = participants[(i + round) % participants.len()];
+                let use_lemma = library != "hickory";
+                let minimise = library == "lemma_minimised";
                 let mut samples = Vec::with_capacity(n);
-                let mut lemma = new_lemma();
+                let mut lemma = new_lemma(minimise);
                 let mut hickory = new_hickory();
                 let mut datagrams = 0;
                 for j in 0..=n {
                     if workload == "cold" && j != 0 {
                         if use_lemma {
-                            lemma = new_lemma()
+                            lemma = new_lemma(minimise)
                         } else {
                             hickory = new_hickory()
                         }
