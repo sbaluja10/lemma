@@ -1,14 +1,27 @@
 """Measure source lines reached by Kani and integration tests, independently."""
+import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
 
+from evidence import inventory, measured, verified_names
+
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "target" / "coverage"
+
+
+def fingerprint():
+    """Identify the inputs even in an exported source tree without Git."""
+    digest = hashlib.sha256()
+    for pattern in ("Cargo.toml", "Cargo.lock", "src/**/*.rs", "proofs/**/*.rs",
+                    "tests/**/*.rs", "specs/*.md", "scripts/*.py"):
+        for path in sorted(ROOT.glob(pattern)):
+            digest.update(str(path.relative_to(ROOT)).encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def run(*args, **kwargs):
@@ -68,7 +81,7 @@ def kani_coverage(work):
                         ignore=lambda path, files: [f for f in files
                             if not f.endswith(".rs") and not (Path(path) / f).is_dir()
                             or f.startswith("kanicov_")])
-    expected = 0
+    completed = {}
     for proof in sorted((work / "proofs").glob("*.rs")):
         print(f"Checking {proof.name}", flush=True)
         log = OUTPUT / (proof.stem + ".log")
@@ -76,10 +89,11 @@ def kani_coverage(work):
             subprocess.run([os.getenv("KANI", "kani"), "-Z", "source-coverage",
                             "--coverage", str(proof.relative_to(work))],
                            cwd=work, stdout=output, stderr=subprocess.STDOUT, check=True)
-        summary = re.search(r"Complete - (\d+) successfully verified harnesses?,", log.read_text())
-        if not summary or not int(summary[1]):
-            raise RuntimeError(f"Missing successful harness summary for {proof.name}")
-        expected += int(summary[1])
+        for name in verified_names(log.read_text(), proof.name):
+            if name in completed:
+                raise RuntimeError(f"Repeated verification of {name}")
+            completed[name] = proof.name
+    expected = len(completed)
     files = list((work / "proofs").glob("kanicov_*/*_kaniraw.json"))
     if not files or len(files) != expected:
         raise RuntimeError(f"Found {len(files)} coverage reports for {expected} harnesses")
@@ -93,20 +107,26 @@ def kani_coverage(work):
                     start, _ = region["region"]["start"]
                     end, column = region["region"]["end"]
                     covered.update((source, line) for line in range(start, end + int(column > 1)))
-    return covered, len(files)
+    return covered, completed
 
 
 def main():
     OUTPUT.mkdir(parents=True, exist_ok=True)
     (OUTPUT / "summary.json").unlink(missing_ok=True)
+    before = fingerprint()
+    rows, harnesses = inventory()
     with tempfile.TemporaryDirectory(dir=OUTPUT) as folder:
         work = Path(folder).resolve()
         lines, tests = integration_coverage(work)
-        proofs, count = kani_coverage(work)
-        for path in (work / "src").rglob("*.rs"):
-            if path.read_bytes() != (ROOT / path.relative_to(work)).read_bytes():
-                raise RuntimeError("Source changed during measurement")
-    report = {"harnesses": count, "files": {}}
+        proofs, completed = kani_coverage(work)
+    if before != fingerprint():
+        raise RuntimeError("Measurement inputs changed during the run")
+    evidence = measured(rows, harnesses, completed)
+    report = {"inputs_sha256": before, "harnesses": len(completed),
+              "requirements": evidence, "files": {}}
+    print(f"Requirement evidence ({evidence['total']} rules): "
+          f"{evidence['direct']} direct, {evidence['partial']} partial, "
+          f"{evidence['open']} open")
     for name in sorted({file for file, _ in lines}) + ["total"]:
         selected = {line for line in lines if name == "total" or line[0] == name}
         metrics = {"lines": len(selected), "kani": len(selected & proofs),

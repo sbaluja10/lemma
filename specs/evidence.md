@@ -1,0 +1,98 @@
+# Verification evidence by requirement
+
+The denominator is the set of distinct numbered **requirements** in the
+specifications. Count a rule once, regardless of how many harnesses exercise
+it. Exclude design notes, examples, test plans (P identifiers) and unnumbered
+prose. This is a project inventory. It does not measure the fraction of DNS,
+the RFCs or the implementation proved correct.
+
+- **Direct** means the named assertions address the whole stated rule at
+  the stated interface across its input domain. The boundary still matters.
+- **Partial** means a bound, selected fixture, helper decision or unchecked
+  connection to the caller leaves part of the rule open.
+- **Open** means no linked proof of this rule. Tests may still exercise it.
+
+The grades below are human judgments. The checker validates identifiers,
+links and completed runs. It cannot decide whether assertions are adequate.
+A passing run counts a row only if every listed harness succeeds. Report
+direct and partial counts separately. Never sum them as a correctness score.
+Unlinked harnesses can check additional implementation invariants.
+
+## [Header](dns-header.md) and [names](dns-names.md)
+
+| Rule | Scope | Kani harnesses | Boundary or gap |
+| --- | --- | --- | --- |
+| HDR-R01 | Partial | rejects_short_headers reads_six_fields_in_network_order ignores_bytes_after_the_header serializes_exactly_twelve_bytes | Header slices through 65,535 bytes. Excludes all possible message producers. |
+| HDR-R02 | Direct | reads_six_fields_in_network_order serializes_exactly_twelve_bytes | Every 12-byte input and every representable header at the codec boundary. |
+| HDR-R03 | Direct | reads_six_fields_in_network_order matches_wire_positions preserves_every_wire_word preserves_every_field_combination opcode_constructor base_rcode_constructor | All field encodings including unknown four-bit values. |
+| HDR-R04 | Partial | outgoing_clears_only_z reports_z_only_on_responses reply_echoes_query_fields | Outgoing and reply constructors. No server request handler. |
+| HDR-R05 | Direct | reply_echoes_query_fields | Every query header at the reply constructor. |
+| NAM-R01 | Partial | every_name_token decodes_maximum_label | All token widths, selected complete names. |
+| NAM-R02 | Partial | label_and_name_limits encodes_maximum_label decodes_maximum_label | Length arithmetic and one maximum label, not arbitrary compositions. |
+| NAM-R03 | Partial | expands_binary_suffix active_question_cycle | Selected binary labels and actual one-label equality. Hashing is separate. |
+| NAM-R04 | Partial | pointer_targets_strictly_decrease pointer_encoding_is_lossless rejects_a_label_pointer_cycle compresses_an_entire_name | Pointer arithmetic and bounded layouts. |
+| NAM-R05 | Partial | expands_binary_suffix compresses_an_entire_name | Two concrete layouts with arbitrary label octets. |
+
+## [Messages and SRV](dns-message.md) and [DNAME](dname.md)
+
+| Rule | Scope | Kani harnesses | Boundary or gap |
+| --- | --- | --- | --- |
+| MSG-001 | Partial | field_boundaries count_never_wraps root_question_round_trip section_counts_and_opaque_bytes short_output_never_succeeds | Fixed sections and length arithmetic. |
+| MSG-002 | Partial | only_previous_boundaries nested_replay_matches_validation cname_respects_encoded_length | Fixed pointer layouts. |
+| MSG-003 | Direct | query_cardinality | Every opcode and question count at the cardinality check. |
+| MSG-004 | Partial | ipv4_and_ipv6_lengths address_answer txt_partitions compressed_mx compressed_soa mx_wire_order soa_wire_order | Selected records, TXT up to three bytes. |
+| MSG-005 | Partial | opaque_record_is_not_interpreted_as_a_name owner_compression_is_byte_exact longest_exact_suffix | Restricted types, payloads and suffix layouts. |
+| SRV-01 | Partial | srv_wire_fields reject_compressed_suffix literal_srv_output | Nine available RDATA bytes or a single pointer after one short label. |
+| SRV-02 | Partial | srv_wire_fields retained_srv | Decoded root and one-label retention. Client behavior is outside the library. |
+| DN-01 | Partial | literal_target_only literal_dname_record reject_compressed_suffix | Short target inputs. Encoder behavior is tested separately. |
+| DN-02 | Partial | strict_label_substitution binary_suffix_is_not_an_owner | Short names and a binary label boundary. |
+| DN-03 | Partial | dname_requires_authority | After selection and substitution, one-byte target labels and supplied effective TTL. |
+| DN-04 | Open | - | Following the rewritten question and end-to-end overflow handling. |
+| DN-05 | Open | - | Restoring a hidden prefix during recursive traversal. |
+
+## [Resolution](recursive-resolution.md) and [minimisation](qname-minimisation.md)
+
+| Rule | Scope | Kani harnesses | Boundary or gap |
+| --- | --- | --- | --- |
+| RES-01 | Partial | strictly_closer_cut suffix_inside_binary_label_is_not_a_zone ds_stays_on_parent_side ordered_label_boundaries first_eligible_suffix referral_candidate | Selected cuts and route candidates before cache lookup. |
+| RES-02 | Partial | exact_glue_for_a_sibling learned_ipv4_excludes_special_ranges learned_ipv6_is_global_unicast_only learned_address_admission distinct_servers_keep_their_order address_family_fallback | Address policy and one sibling shape. Excludes complete delegation processing. |
+| RES-03 | Partial | authority_and_error_rules address_admission cname_redirect owner_and_question_must_match two_aliases_with_authority alias_with_unrequested_address address_octets retained_bytes retained_names retained_soa | Classifier fixtures and action table. Excludes arbitrary answer sections and traversal. |
+| RES-04 | Partial | lifetime_limits negative_with_soa unrelated_soa_and_wrong_type | All TTL pairs, selected negative evidence. |
+| RES-05 | Partial | budget_is_monotone active_question_cycle full_dependency_path | Charge and entry checks. Excludes caller sequencing and I/O. |
+| RES-06 | Direct | question_type_partition | All 16-bit types at the admissibility predicate. |
+| QM-01 | Partial | binary_labels_are_indivisible first_eligible_suffix | Suffix selection and route ordering. Excludes the route map. |
+| QM-02 | Partial | progress_and_bounds ten_round_limit budget_is_monotone | Count schedule and single charge. Fallback paths remain open. |
+| QM-03 | Open | - | Intermediate answer handling and fallback. |
+| QM-04 | Open | - | Probe replay, expiry and isolation from shared answers. |
+
+## [Cache](dns-cache.md) and [local answers](special-use-names.md)
+
+| Rule | Scope | Kani harnesses | Boundary or gap |
+| --- | --- | --- | --- |
+| CAC-R01 | Open | - | Actual map key hashing and lookup. |
+| CAC-R02 | Partial | freshness_and_deadline joined_lookup_deadline | All ordered ticks represented as u64. No clock or locking proof. |
+| CAC-R03 | Open | - | Joining, wake-up and concurrent execution. Checking a follower after completion does not prove coalescing. |
+| CAC-R04 | Partial | cache_scope_and_failure_lifetime consistent_publication dependency_admission | Scope, publication and bounded admission before map mutation. |
+| CAC-R05 | Partial | cache_scope_and_failure_lifetime finite_failure_lifetime freshness_and_deadline | Error lifetimes and freshness. Excludes storage under contention. |
+| CAC-R06 | Partial | zone_outage_requires_all_failures ds_stays_on_parent_side | Complete-set outage trigger and DS eligibility. Excludes remembering the outage and recovering from it. |
+| CAC-R07 | Partial | bounded_admission consistent_publication dependency_admission | Capacity arithmetic starting at consistent counts. No lock or map mutation proof. |
+| LOC-01 | Partial | loopback_by_type | Two-byte prefix and all ASCII casings of localhost. |
+| LOC-02 | Partial | no_public_resolution | One mixed-case invalid suffix. |
+| LOC-03 | Partial | no_public_resolution | One mixed-case onion suffix. |
+| LOC-04 | Partial | no_public_resolution | One mixed-case test suffix and both forwarding settings. |
+| LOC-05 | Partial | private_subnet_boundaries shared_address_space ipv6_local_prefixes empty_zone_answers | Selected reverse ranges and every type at the apex decision. |
+
+## [Transport](dns-transport.md) and [EDNS](edns.md)
+
+| Rule | Scope | Kani harnesses | Boundary or gap |
+| --- | --- | --- | --- |
+| TR-R01 | Partial | independent_id_and_port creates_standard_iterative_query root_question_round_trip | Draw mapping, header and root question. Excludes actual sends. |
+| TR-R02 | Partial | bounded_bind_retries independent_id_and_port | Up to 16 collisions. Assumes random draws and bind callbacks. |
+| TR-R03 | Partial | root_response_match one_label_udp_action | Root and one-byte label fixtures. |
+| TR-R04 | Partial | one_label_udp_action write_every_byte_once tcp_length_field | UDP decision, six-byte writes and length decoding. No connection sequencing. |
+| TR-R05 | Partial | one_tcp_frame tcp_length_field | Short streams, all prefixes on immediate EOF. Excludes full validation. |
+| TR-R06 | Partial | absolute_deadline | Simulated countdown through three ticks. |
+| ED-01 | Partial | extended_code_and_fallback | OPT construction. Does not count OPTs in the outgoing packet. |
+| ED-02 | Partial | extended_code_and_fallback reject_named_opt option_framing | Placement and duplicate checks, options up to eight bytes. |
+| ED-03 | Partial | extended_code_and_fallback | Code composition. Excludes downstream use and storage. |
+| ED-04 | Partial | extended_code_and_fallback | Fallback decision before I/O. |

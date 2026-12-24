@@ -13,6 +13,8 @@ top-level calls wait for capacity or join a pending lookup.
 | CAC-R03 | Combine outstanding requests for the same question. | [RFC 9520 §1.2](https://www.rfc-editor.org/rfc/rfc9520#section-1.2) |
 | CAC-R04 | Cache direct NXDOMAIN by QNAME within IN. Keep NODATA and results reached via aliases specific to the original question. | [RFC 2308 §5](https://www.rfc-editor.org/rfc/rfc2308#section-5) |
 | CAC-R05 | Suppress repeated queries for a cached resolution failure. Cache by question for one second, with a hard upper bound of five minutes. | [RFC 9520 §3.2](https://www.rfc-editor.org/rfc/rfc9520#section-3.2) |
+| CAC-R06 | Suppress ancestor retries for a complete unresponsive delegation for one second. Keep fresh, more specific hints and parent-side DS lookups eligible. | [RFC 9520 §3.3](https://www.rfc-editor.org/rfc/rfc9520#section-3.3) and local policy |
+| CAC-R07 | Never exceed the configured combined count of cached entries and active leaders. Zero disables storage and coalescing. | Local capacity policy |
 
 The caller computes expiry across all required records and handles TTL
 aging on output. Negative answers require an SOA and use the lesser of

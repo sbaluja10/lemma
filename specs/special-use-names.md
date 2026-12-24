@@ -7,13 +7,13 @@ selection and address discovery. An application can query a loopback
 address, but the resolver must never treat that synthesized address as a
 learned nameserver endpoint.
 
-| Name and all descendants | Default answer | Basis |
-| --- | --- | --- |
-| `localhost.` | A returns 127.0.0.1, AAAA returns ::1, other supported types yield NODATA | [RFC 6761 §6.3](https://www.rfc-editor.org/rfc/rfc6761#section-6.3) |
-| `invalid.` | NXDOMAIN | [RFC 6761 §6.4](https://www.rfc-editor.org/rfc/rfc6761#section-6.4) |
-| `onion.` | NXDOMAIN | [RFC 7686 §2](https://www.rfc-editor.org/rfc/rfc7686#section-2) |
-| `test.` | NXDOMAIN | [RFC 6761 §6.2](https://www.rfc-editor.org/rfc/rfc6761#section-6.2) |
-| Local reverse zones | See below | [RFC 6303 §§3–4](https://www.rfc-editor.org/rfc/rfc6303#section-3), [RFC 6598 §4](https://www.rfc-editor.org/rfc/rfc6598#section-4) |
+| ID | Name and all descendants | Default answer | Basis |
+| --- | --- | --- | --- |
+| LOC-01 | `localhost.` | A returns 127.0.0.1, AAAA returns ::1, other supported types yield NODATA | [RFC 6761 §6.3](https://www.rfc-editor.org/rfc/rfc6761#section-6.3) |
+| LOC-02 | `invalid.` | NXDOMAIN | [RFC 6761 §6.4](https://www.rfc-editor.org/rfc/rfc6761#section-6.4) |
+| LOC-03 | `onion.` | NXDOMAIN | [RFC 7686 §2](https://www.rfc-editor.org/rfc/rfc7686#section-2) |
+| LOC-04 | `test.` | NXDOMAIN | [RFC 6761 §6.2](https://www.rfc-editor.org/rfc/rfc6761#section-6.2) |
+| LOC-05 | Local reverse zones | See below | [RFC 6303 §§3–4](https://www.rfc-editor.org/rfc/rfc6303#section-3), [RFC 6598 §4](https://www.rfc-editor.org/rfc/rfc6598#section-4) |
 
 ## Local reverse zones
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 shopt -s failglob
+python3 scripts/evidence.py
 
 # Keep the SOA wire proof, which has a large SAT instance, out of the
 # concurrent group. Each proof file still runs once, even after failures.

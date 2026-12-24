@@ -166,7 +166,18 @@ The resolver's network I/O, recursive traversal and concurrency are exercised
 by tests. The Kani harnesses verify specific properties under the bounds in
 each specification. Line coverage alone cannot establish RFC conformance.
 
-### Measure source coverage
+### Measure requirement evidence and source coverage
+
+[Requirement evidence](specs/evidence.md) maps each numbered rule to a
+reviewed scope, its Kani assertions and any remaining gap. Run
+`python3 scripts/evidence.py` for a fast check of the mapping. This
+command runs no proofs. The same check precedes the CI proof run.
+
+A complete local coverage run checks every harness against the index.
+The JSON report lists direct, partial and open rules separately and
+includes a fingerprint of the measured inputs. A partial rule may have
+a single fixture or only a helper proof. Proof counts and line reach
+cannot tell us the percentage of DNS implemented correctly.
 
 Run `python3 scripts/coverage.py` with Python 3.9+, Kani 0.69.0 and
 `rustup component add llvm-tools-preview`. Set `KANI` to a Kani executable
