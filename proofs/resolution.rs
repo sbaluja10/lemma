@@ -88,7 +88,10 @@ fn learned_ipv4_excludes_special_ranges() {
             (a, b),
             (100, 64..=127) | (169, 254) | (172, 16..=31) | (192, 168) | (198, 18..=19)
         )
-        || matches!((a, b, c), (192, 0, 0 | 2) | (198, 51, 100) | (203, 0, 113));
+        || matches!(
+            (a, b, c),
+            (192, 0, 0 | 2) | (192, 88, 99) | (198, 51, 100) | (203, 0, 113)
+        );
     assert_eq!(allowed, !special);
 }
 
@@ -96,11 +99,15 @@ fn learned_ipv4_excludes_special_ranges() {
 fn learned_ipv6_is_global_unicast_only() {
     let ip: [u8; 16] = kani::any();
     let allowed = policy::public(std::net::IpAddr::from(ip));
-    if allowed {
-        assert_eq!(ip[0] >> 5, 1);
-        assert!(!matches!((ip[0], ip[1]), (32, 2)));
-        assert_ne!((ip[0], ip[1], ip[2], ip[3]), (32, 1, 13, 184));
-    }
+    let prefix = u128::from_be_bytes(ip);
+    let unicast = prefix >> 125 == 1;
+    let assignments = prefix >> 105 == 0x100080; // 2001::/23
+    let transition = prefix >> 112 == 0x2002;
+    let documentation = prefix >> 96 == 0x20010db8 || prefix >> 108 == 0x3fff0;
+    assert_eq!(
+        allowed,
+        unicast && !assignments && !transition && !documentation
+    );
 }
 
 #[kani::proof]

@@ -100,12 +100,14 @@ pub fn public(ip: IpAddr) -> bool {
                 || v.is_documentation()
                 || (a == 100 && (64..128).contains(&b))
                 || (a == 198 && (18..=19).contains(&b))
-                || (a == 192 && b == 0 && c == 0))
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 192 && b == 88 && c == 99))
         }
         IpAddr::V6(v) => {
             let [a, b, ..] = v.segments();
             (0x2000..0x4000).contains(&a)
                 && a != 0x2002
+                && !(a == 0x3fff && b < 0x1000) // RFC 9637 §6 documentation prefix
                 && !(a == 0x2001 && (b == 0xdb8 || b < 0x200))
         }
     }

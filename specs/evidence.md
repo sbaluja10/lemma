@@ -54,8 +54,8 @@ Unlinked harnesses can check additional implementation invariants.
 
 | Rule | Scope | Kani harnesses | Boundary or gap |
 | --- | --- | --- | --- |
-| RES-01 | Partial | strictly_closer_cut suffix_inside_binary_label_is_not_a_zone ds_stays_on_parent_side ordered_label_boundaries first_eligible_suffix referral_candidate | Selected cuts and route candidates before cache lookup. |
-| RES-02 | Partial | exact_glue_for_a_sibling learned_ipv4_excludes_special_ranges learned_ipv6_is_global_unicast_only learned_address_admission distinct_servers_keep_their_order address_family_fallback | Address policy and one sibling shape. Excludes complete delegation processing. |
+| RES-01 | Partial | strictly_closer_cut suffix_inside_binary_label_is_not_a_zone ds_stays_on_parent_side ordered_label_boundaries first_eligible_suffix referral_candidate apex_authority_selection | Selected cuts, single NS at a one-byte apex and route candidates before cache lookup. |
+| RES-02 | Partial | exact_glue_for_a_sibling learned_ipv4_excludes_special_ranges learned_ipv6_is_global_unicast_only learned_address_admission distinct_servers_keep_their_order address_family_fallback apex_authority_selection apex_glue_selection full_address_set | One NS and IPv4 glue at a one-byte apex, one sibling shape and a full candidate list. Excludes arbitrary sections. |
 | RES-03 | Partial | authority_and_error_rules address_admission cname_redirect owner_and_question_must_match two_aliases_with_authority alias_with_unrequested_address address_octets retained_bytes retained_names retained_soa | Classifier fixtures and action table. Excludes arbitrary answer sections and traversal. |
 | RES-04 | Partial | lifetime_limits negative_with_soa unrelated_soa_and_wrong_type | All TTL pairs, selected negative evidence. |
 | RES-05 | Partial | budget_is_monotone dispatch_budget_and_window active_question_cycle full_dependency_path | Request dispatch and entry checks. Excludes clock sampling, the shared work object and I/O. |
@@ -74,7 +74,7 @@ Unlinked harnesses can check additional implementation invariants.
 | CAC-R03 | Partial | flight_key_identity bounded_admission joined_lookup_deadline | A matching flight takes priority on a miss. Excludes map mutation, wake-ups and concurrent schedules. |
 | CAC-R04 | Partial | cache_scope_and_failure_lifetime consistent_publication dependency_admission single_bucket_scope | Scope, publication and bounded admission before map mutation. |
 | CAC-R05 | Partial | cache_scope_and_failure_lifetime finite_failure_lifetime freshness_and_deadline | Error lifetimes and freshness. Excludes storage under contention. |
-| CAC-R06 | Partial | zone_outage_requires_all_failures ds_stays_on_parent_side route_publication | Outage trigger, DS eligibility, expiry and replacement policy. Excludes actual map mutation and concurrent recovery. |
+| CAC-R06 | Partial | zone_outage_requires_all_failures ds_stays_on_parent_side route_publication apex_glue_selection | Outage trigger, DS eligibility, expiry and replacement policy. Excludes actual map mutation and concurrent recovery. |
 | CAC-R07 | Partial | bounded_admission consistent_publication dependency_admission paired_bucket_eviction | Capacity arithmetic starting at consistent counts. No lock or map mutation proof. |
 | LOC-01 | Partial | loopback_by_type | Two-byte prefix and all ASCII casings of localhost. |
 | LOC-02 | Partial | no_public_resolution | One mixed-case invalid suffix. |

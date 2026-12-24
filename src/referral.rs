@@ -35,6 +35,24 @@ pub(crate) fn select<'a>(
     allow_private: bool,
     forward_private_zones: bool,
 ) -> Option<Referral> {
+    let cut = authority(authorities, name, qtype, zone, forward_private_zones)?;
+    destinations(cut, additionals, zone, allow_private)
+}
+
+pub(crate) struct Authority {
+    pub zone: Name,
+    pub targets: Vec<Name>,
+    pub ttl: u32,
+    pub complete: bool,
+}
+
+pub(crate) fn authority<'a>(
+    authorities: impl Iterator<Item = Record<'a>>,
+    name: &Name,
+    qtype: u16,
+    zone: &Name,
+    forward_private_zones: bool,
+) -> Option<Authority> {
     let mut child = None;
     let mut targets = Vec::new();
     let mut complete = true;
@@ -63,11 +81,32 @@ pub(crate) fn select<'a>(
         }
         targets.push(target);
     }
-    let parent = zone;
     let zone = child?;
     if !policy::eligible_cut(qtype, name.as_wire().len(), zone.as_wire().len()) {
         return None;
     }
+    Some(Authority {
+        zone,
+        targets,
+        ttl,
+        complete,
+    })
+}
+
+// A delegation is complete only when every target has an admitted
+// address and none needs recursion.
+pub(crate) fn destinations<'a>(
+    cut: Authority,
+    additionals: impl Iterator<Item = Record<'a>>,
+    parent: &Name,
+    allow_private: bool,
+) -> Option<Referral> {
+    let Authority {
+        zone,
+        targets,
+        mut ttl,
+        mut complete,
+    } = cut;
     let mut external = Vec::new();
     for ns in &targets {
         if !policy::within(ns, &zone) {

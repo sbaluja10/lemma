@@ -67,6 +67,14 @@ Explicit root addresses are trusted. Learned addresses pass a basic filter
 for private and special-use ranges unless explicitly enabled. This filter
 is not an egress firewall. The caller controls the destination port.
 
+For learned IPv6 destinations the default filter admits only 2000::/3
+and excludes 2001::/23, 2002::/16 and both documentation blocks,
+2001:db8::/32 and 3fff::/20 ([RFC 9637 §§4–6](https://www.rfc-editor.org/rfc/rfc9637#section-4)).
+The IPv4 exclusions include the former 6to4 relay block 192.88.99.0/24.
+Rejecting the entire relay block and 2002::/16 is a conservative local
+choice. [RFC 7526 §4](https://www.rfc-editor.org/rfc/rfc7526#section-4)
+deprecates the anycast mechanism and leaves unicast 6to4 in place.
+
 The resolver follows CNAMEs via independent lookups. Only direct NXDOMAIN
 applies across query types. A negative answer behind a CNAME stays typed.
 Authoritative NXDOMAIN without an SOA and empty authoritative NOERROR
@@ -105,7 +113,7 @@ Running a public recursive service requires additional protections.
 - RES-02 — For a one-label parent and two-label NS and owner, each label
   one arbitrary octet, glue selection requires both the parent suffix and
   the exact NS owner under ASCII folding. Separate checks cover every IPv4
-  and IPv6 address for selected special-use exclusions. They do not establish
+  and IPv6 address against the defined filter. They do not establish
   routability or the authenticity of a referral.
 - RES-03 — Every combination of base response code, authority, matching
   data, alias, empty answer, NS and SOA presence selects the specified action. The proof
@@ -153,7 +161,18 @@ address setting is stored exactly once if eligible, and otherwise omitted.
 With an arbitrary IPv6 address already present, an eligible IPv4 address
 is appended without changing the prior entry. These checks use the
 [IP policy](../src/policy.rs), whose exclusions are tested independently
-in the resolution harnesses. They exclude full sections and capacity limits.
+in the resolution harnesses. A fixed full list of 32 IPv4 addresses admits
+an existing address and rejects any other last octet without changing
+the list.
+
+Two separate checks exercise the authority and address selection stages
+for a root referral to a one-byte apex that names itself as its NS.
+The first varies the query type, NS class and TTL. The second supplies
+that target and one IPv4 record with arbitrary owner octet, class, TTL
+and address. It checks exact owner matching, filtering, lifetime and the
+first failure observation with either initial completeness flag. These
+checks do not cover arbitrary sections or prove the caller passes the
+correct result between stages.
 
 ### Classifying parsed sections
 
