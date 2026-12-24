@@ -75,6 +75,7 @@ impl Writer<'_> {
             Aaaa(_) if rr.class == 1 => 28,
             Ns(_) => 2,
             Cname(_) => 5,
+            Dname(_) => 39,
             Ptr(_) => 12,
             Mx { .. } => 15,
             Soa(_) => 6,
@@ -104,6 +105,14 @@ impl Writer<'_> {
             A(value) => self.put(value)?,
             Aaaa(value) => self.put(value)?,
             Ns(name) | Cname(name) | Ptr(name) | Mail { name, .. } => self.name(name)?,
+            Dname(name) => {
+                // Even a suffix shared with the question stays literal.
+                for label in name.labels() {
+                    self.put(&[label.len() as u8])?;
+                    self.put(label)?;
+                }
+                self.put(&[0])?;
+            }
             Mx {
                 preference,
                 exchange,

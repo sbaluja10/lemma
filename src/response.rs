@@ -8,6 +8,8 @@ use crate::{
 pub(crate) enum Decision {
     Complete(Status, Vec<Value>, u32),
     Alias(Box<Name>, u32),
+    Dname(Box<Name>, u32),
+    TooLong,
     Referral,
 }
 
@@ -32,13 +34,45 @@ pub(crate) fn classify<'a>(
     let mut records = Vec::new();
     let mut lifetime = u32::MAX;
     let mut alias = None;
-    for rr in answers.filter(|rr| rr.class == 1 && matches(rr.owner, name)) {
-        if let Rdata::Cname(target) = rr.data {
-            let target = own(target);
-            if alias.as_ref().is_some_and(|prior| *prior != target) {
-                return None;
+    let mut redirect = None;
+    let mut direct_dname = false;
+    for rr in answers.filter(|rr| rr.class == 1) {
+        let exact = matches(rr.owner, name);
+        if let Rdata::Dname(target) = rr.data {
+            if exact {
+                if direct_dname {
+                    return None;
+                }
+                direct_dname = true;
+            } else {
+                let owner = own(rr.owner);
+                if !policy::within(&owner, zone) {
+                    continue;
+                }
+                let replacement = name.substitute(&owner, &own(target));
+                if matches!(replacement, Ok(None)) {
+                    continue;
+                }
+                if redirect.is_some() {
+                    return None;
+                }
+                redirect = Some(replacement);
+                lifetime = lifetime.min(policy::ttl(rr.ttl));
+                continue;
             }
-            alias = Some(target);
+        }
+        if !exact {
+            continue;
+        }
+
+        if let Rdata::Cname(target) = rr.data {
+            if let Some(prior) = &alias {
+                if !matches(target, prior) {
+                    return None;
+                }
+            } else {
+                alias = Some(own(target));
+            }
         }
         if rr.data.kind() == qtype {
             records.push(rr.data.retained());
@@ -46,6 +80,27 @@ pub(crate) fn classify<'a>(
             continue;
         }
         lifetime = lifetime.min(policy::ttl(rr.ttl));
+    }
+    if direct_dname && alias.is_some() {
+        return None;
+    }
+    if let Some(replacement) = redirect {
+        if !flags.authoritative || direct_dname || (qtype != 5 && !records.is_empty()) {
+            return None;
+        }
+        return match (replacement, flags.response_code.value()) {
+            (Ok(Some(target)), 0 | 3) if alias.as_ref().is_none_or(|cname| *cname == target) => {
+                Some(Decision::Dname(Box::new(target), lifetime))
+            }
+            (Err(crate::NameError::NameTooLong), 0 | 6) if alias.is_none() => {
+                Some(Decision::TooLong)
+            }
+            _ => None,
+        };
+    }
+    // RFC 6672 §3.4 discourages caching an unvalidated DNAME RR.
+    if direct_dname && qtype == 39 {
+        lifetime = 0;
     }
     let mut negative = None;
     let mut has_ns = false;

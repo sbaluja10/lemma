@@ -1171,3 +1171,144 @@ fn minimisation_restores_the_parents_disclosure_level_on_fallback() {
         .any(|(ip, q, _)| *ip == IpAddr::from(PARENT) && q.labels().count() > 4));
     assert_eq!(path.last().unwrap(), &(OTHER.into(), name("example"), 1));
 }
+
+#[test]
+fn dname_synthesis_preserves_prefix_and_never_redirects_the_owner() {
+    let (resolver, history) = setup(
+        |_, q, ty| {
+            let owner = name("old.example");
+            let target = name("new.example");
+            if *q == name("host.New.example") || (*q == owner && ty == 1) {
+                return address(q, &CHILD);
+            }
+            let mut record = rr(&owner, Rdata::Dname((&target).into()));
+            record.ttl = 7;
+            let packet = reply(q, ty, true, 0, &[record], &[], &[]);
+            assert!(
+                packet.ends_with(target.as_wire()),
+                "DNAME target must stay uncompressed"
+            );
+            packet
+        },
+        6,
+    );
+    let q = name("Host.OLD.example");
+    let a = resolver.resolve(&q, 1).unwrap();
+    assert_eq!(
+        a.canonical_name.as_wire(),
+        name("Host.new.example").as_wire()
+    );
+    assert!(a.remaining() <= Duration::from_secs(7));
+    let cname = resolver.resolve(&q, 5).unwrap();
+    assert!(
+        matches!(&*cname.records,[lemma::Value::Cname(n)] if n.as_wire()==name("Host.new.example").as_wire())
+    );
+    let owner = name("old.example");
+    let exact = resolver.resolve(&owner, 39).unwrap();
+    assert!(matches!(&*exact.records,[lemma::Value::Dname(n)] if **n==name("new.example")));
+    assert!(exact.remaining().is_zero());
+    assert_eq!(resolver.resolve(&owner, 1).unwrap().canonical_name, owner);
+    assert_eq!(history.lock().unwrap().len(), 5);
+}
+
+#[test]
+fn dname_rejects_conflicting_cname_and_bounds_zero_ttl() {
+    let (resolver, history) = setup(
+        |_, q, ty| {
+            let owner = name("a.example");
+            let target = name("b.example");
+            if *q == name("ok.b.example") {
+                return address(q, &OTHER);
+            }
+            let supplied = if *q == name("ok.a.example") {
+                name("ok.b.example")
+            } else {
+                name("trap.example")
+            };
+            let mut cname = rr(q, Rdata::Cname((&supplied).into()));
+            cname.ttl = 0;
+            reply(
+                q,
+                ty,
+                true,
+                0,
+                &[rr(&owner, Rdata::Dname((&target).into())), cname],
+                &[],
+                &[],
+            )
+        },
+        5,
+    );
+    assert_eq!(
+        resolver.resolve(&name("wrong.a.example"), 1).unwrap_err(),
+        ResolveError::NoNameserver
+    );
+    for _ in 0..2 {
+        let a = resolver.resolve(&name("ok.a.example"), 1).unwrap();
+        assert!(a.remaining().is_zero());
+        assert_eq!(a.canonical_name, name("ok.b.example"));
+    }
+    assert_eq!(history.lock().unwrap().len(), 5);
+}
+
+#[test]
+fn dname_overflow_never_queries_a_truncated_name() {
+    let (resolver, history) = setup(
+        |_, q, ty| {
+            let owner = name("example");
+            let target = Name::from_labels(std::iter::repeat_n(&b"z"[..], 127)).unwrap();
+            reply(
+                q,
+                ty,
+                true,
+                6,
+                &[rr(&owner, Rdata::Dname((&target).into()))],
+                &[],
+                &[],
+            )
+        },
+        5,
+    );
+    assert_eq!(
+        resolver.resolve(&name("x.example"), 1).unwrap_err(),
+        ResolveError::NameTooLong
+    );
+    assert_eq!(history.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn dname_during_minimisation_restores_hidden_labels() {
+    let (resolver, history) = setup_with(
+        |_, q, ty| {
+            if *q == name("a.old") {
+                return reply(
+                    q,
+                    ty,
+                    true,
+                    0,
+                    &[rr(&name("old"), Rdata::Dname((&name("new")).into()))],
+                    &[],
+                    &[],
+                );
+            }
+            if *q == name("hidden.a.new") {
+                return address(q, &CHILD);
+            }
+            reply(q, ty, true, 0, &[], &[], &[])
+        },
+        6,
+        true,
+    );
+    let a = resolver.resolve(&name("hidden.a.old"), 1).unwrap();
+    assert_eq!(a.canonical_name, name("hidden.a.new"));
+    let path: Vec<_> = history
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.1.clone())
+        .collect();
+    assert_eq!(
+        path,
+        ["old", "a.old", "new", "a.new", "hidden.a.new"].map(name)
+    );
+}

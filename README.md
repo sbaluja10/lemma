@@ -2,7 +2,7 @@
 
 Lemma is a blocking recursive DNS resolver library in Rust. It follows
 delegations from root hints, validates upstream responses, follows CNAMEs
-and caches answers across callers.
+and [DNAME redirects](specs/dname.md), and caches answers across callers.
 
 ## Resolve a name
 
@@ -145,6 +145,7 @@ To run individual proofs, use the following commands.
 - `kani proofs/resolution.rs` checks TTLs, work accounting, response decisions and selected zone boundaries.
 - `kani proofs/response.rs` checks [classification of parsed sections](specs/recursive-resolution.md#classifying-parsed-sections).
 - `kani proofs/minimise.rs` checks bounded suffix selection.
+- `kani proofs/dname.rs` checks literal targets and bounded DNAME substitution.
 - `kani proofs/edns.rs` checks OPT fields, option lengths, extended response codes and fallback.
 - `kani proofs/special.rs` checks local name policy and private subnet boundaries.
 - `kani proofs/answer.rs` checks that retained records preserve their type and data within [documented bounds](specs/recursive-resolution.md#retaining-records).

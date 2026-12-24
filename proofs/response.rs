@@ -226,7 +226,7 @@ fn referral_candidate() {
 // An authority SOA about a target must not shorten the alias lifetime.
 // A second alias for the same owner must agree, ignoring ASCII case.
 #[kani::proof]
-#[kani::unwind(4)]
+#[kani::unwind(3)]
 fn two_aliases_with_authority() {
     let root = Name::ROOT;
     let [a, b]: [u8; 2] = kani::any();

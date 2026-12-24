@@ -17,6 +17,7 @@ pub enum Value {
     Aaaa(Ipv6Addr),
     Ns(Box<Name>),
     Cname(Box<Name>),
+    Dname(Box<Name>),
     Ptr(Box<Name>),
     Mx {
         preference: u16,
@@ -75,6 +76,7 @@ impl Rdata<'_> {
             Self::A(_) => 1,
             Self::Ns(_) => 2,
             Self::Cname(_) => 5,
+            Self::Dname(_) => 39,
             Self::Soa(_) => 6,
             Self::Ptr(_) => 12,
             Self::Minfo { .. } => 14,
@@ -90,6 +92,7 @@ impl Rdata<'_> {
             Self::A(ip) => Value::A((*ip).into()),
             Self::Aaaa(ip) => Value::Aaaa((*ip).into()),
             Self::Cname(n) => Value::Cname(Box::new(own(n))),
+            Self::Dname(n) => Value::Dname(Box::new(own(n))),
             Self::Ns(n) => Value::Ns(Box::new(own(n))),
             Self::Ptr(n) => Value::Ptr(Box::new(own(n))),
             Self::Mx {

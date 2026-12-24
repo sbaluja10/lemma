@@ -125,6 +125,33 @@ impl Name {
         Ok(size)
     }
 
+    /// RFC 6672 §2.2. Replace a strict ancestor only at a label boundary.
+    /// The prefix retains its original spelling, including binary labels.
+    pub fn substitute(&self, owner: &Name, target: &Name) -> Result<Option<Name>, NameError> {
+        let wire = self.as_wire();
+        let suffix = owner.as_wire();
+        if suffix.len() >= wire.len() {
+            return Ok(None);
+        }
+        let prefix = wire.len() - suffix.len();
+        let mut pos = 0;
+        while pos < prefix {
+            pos += 1 + usize::from(wire[pos]);
+        }
+        if pos != prefix || !wire[pos..].eq_ignore_ascii_case(suffix) {
+            return Ok(None);
+        }
+        let end = prefix + target.as_wire().len();
+        if end > MAX_NAME_LEN {
+            return Err(NameError::NameTooLong);
+        }
+        let mut result = Self::ROOT;
+        result.wire[..prefix].copy_from_slice(&wire[..prefix]);
+        result.wire[prefix..end].copy_from_slice(target.as_wire());
+        result.len = end as u8;
+        Ok(Some(result))
+    }
+
     fn prefix_len(&self, suffix: &Self) -> Result<usize, NameError> {
         // Never replace a one-byte root with a two-byte pointer.
         if suffix.len <= 1 || suffix.len > self.len {

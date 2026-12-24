@@ -35,7 +35,8 @@ This is a bounded variation of the RFC algorithm. When the next suffix
 is the full name, Lemma immediately sends the original type. A parent
 may therefore see the original question for a child apex. Lemma does
 not issue a separate full-name A probe to hide the type, reuse arbitrary
-cached intermediate RRsets or implement DNAME substitution. Minimisation
+cached intermediate RRsets. [DNAME redirects](dname.md) restore the hidden
+prefix before restarting resolution. Minimisation
 does not authenticate or encrypt queries.
 
 ## Evidence

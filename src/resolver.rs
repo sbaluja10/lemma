@@ -61,6 +61,7 @@ pub enum ResolveError {
     NoNameserver,
     AliasedNameserver,
     ZoneUnavailable,
+    NameTooLong,
     UnsupportedType,
     InvalidConfig,
 }
@@ -70,6 +71,7 @@ impl std::fmt::Display for ResolveError {
             Self::Timeout => "resolution timed out",
             Self::Budget => "resolution work limit reached",
             Self::Cycle => "circular DNS dependency",
+            Self::NameTooLong => "DNAME substitution exceeds 255 bytes",
             Self::ZoneUnavailable => "delegated nameservers temporarily unreachable",
             Self::AliasedNameserver => "nameserver target is a CNAME",
             Self::NoNameserver => "no usable nameserver response",
@@ -118,6 +120,8 @@ struct ProbeResult {
 enum Step {
     Done(Box<Answer>),
     Alias(Box<Name>, Instant),
+    Dname(Box<Name>, Instant),
+    TooLong,
     Delegate(Box<Delegation>),
 }
 
@@ -338,7 +342,7 @@ impl<T: Exchange> Resolver<T> {
             }
             let Some(step) = step else { continue };
             if let Some((_, seen)) = probe {
-                if !matches!(step, Step::Delegate(_)) {
+                if matches!(step, Step::Done(_) | Step::Alias(..)) {
                     cut.round += 1;
                     // An intermediate answer says nothing about the final
                     // RRset. Never chase its CNAME or infer descendant NXDOMAIN.
@@ -349,7 +353,7 @@ impl<T: Exchange> Resolver<T> {
             }
             // RFC 2181 §10.3. An NS target cannot be an alias. Do not
             // query its destination or use this reply to seed the route cache.
-            if purpose == Purpose::Nameserver && matches!(step, Step::Alias(..)) {
+            if purpose == Purpose::Nameserver && matches!(step, Step::Alias(..) | Step::Dname(..)) {
                 return Err(ResolveError::AliasedNameserver);
             }
             if let Some(end) = cut.expires {
@@ -357,12 +361,28 @@ impl<T: Exchange> Resolver<T> {
             }
             match step {
                 Step::Done(answer) => return Ok(answer),
-                Step::Alias(target, expires) => {
-                    let mut answer = self.search(&target, qtype, purpose, work)?;
-                    answer.expires = answer.expires.min(expires);
-                    answer.followed_alias = true;
-                    return Ok(answer);
+                Step::Dname(mut target, expires) => {
+                    // A probe only substitutes its own suffix. Restore the
+                    // hidden prefix before resuming the original lookup.
+                    if let Some((suffix, _)) = probe {
+                        *target = name
+                            .substitute(&suffix, &target)
+                            .map_err(|_| ResolveError::NameTooLong)?
+                            .expect("probe uses a strict suffix");
+                    }
+                    if qtype == 5 {
+                        return Ok(Box::new(Answer {
+                            canonical_name: name.clone(),
+                            status: Status::Positive,
+                            records: Box::new([Value::Cname(target)]),
+                            expires,
+                            followed_alias: false,
+                        }));
+                    }
+                    return self.follow(&target, qtype, expires, work);
                 }
+                Step::TooLong => return Err(ResolveError::NameTooLong),
+                Step::Alias(target, expires) => return self.follow(&target, qtype, expires, work),
                 Step::Delegate(mut child) => {
                     // A fallback parent keeps its original disclosure level.
                     child.round = cut.round + usize::from(probe.is_some());
@@ -375,6 +395,19 @@ impl<T: Exchange> Resolver<T> {
             }
         }
     }
+    fn follow(
+        &self,
+        target: &Name,
+        qtype: u16,
+        expires: Instant,
+        work: &mut Work,
+    ) -> Result<Box<Answer>, ResolveError> {
+        let mut answer = self.search(target, qtype, Purpose::Client, work)?;
+        answer.expires = answer.expires.min(expires);
+        answer.followed_alias = true;
+        Ok(answer)
+    }
+
     fn request(
         &self,
         cut: &mut Delegation,
@@ -450,6 +483,8 @@ impl<T: Exchange> Resolver<T> {
                 followed_alias: false,
             }))),
             Decision::Alias(target, lifetime) => Some(Step::Alias(target, expires(lifetime))),
+            Decision::Dname(target, lifetime) => Some(Step::Dname(target, expires(lifetime))),
+            Decision::TooLong => Some(Step::TooLong),
             Decision::Referral => self
                 .referral(message, name, qtype, zone)
                 .map(|d| Step::Delegate(Box::new(d))),

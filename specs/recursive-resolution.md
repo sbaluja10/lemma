@@ -70,8 +70,8 @@ retries and returns `ZoneUnavailable`. Within
 one resolution a destination is tried once per name and type. The shared
 budget can still run out before all alternatives are reached. The library
 supports optional [EDNS(0)](edns.md) and [QNAME minimisation](qname-minimisation.md).
-DNSSEC validation, DNAME synthesis
-and zone transfers remain outside its scope.
+[DNAME substitutions](dname.md) share the CNAME work and lifetime limits.
+DNSSEC validation and zone transfers remain outside its scope.
 Running a public recursive service requires additional protections.
 
 ## Verification evidence

@@ -44,7 +44,7 @@ forwarding use `Message::as_wire()` instead of re-encoding.
 ### Scope
 
 The codec targets ordinary DNS queries and responses. It interprets A and
-AAAA for IN, NS, CNAME, PTR, SOA, MX, TXT and the RFC 1035 mailbox name
+AAAA for IN, NS, CNAME, [DNAME](dname.md), PTR, SOA, MX, TXT and the RFC 1035 mailbox name
 formats. Other RDATA is opaque. TXT retains length prefixes. An empty TXT
 string is valid, an empty list is invalid. No EDNS, DNSSEC, dynamic update
 or per-opcode semantics beyond MSG-003 are checked. Legacy compression
