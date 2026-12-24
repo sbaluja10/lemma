@@ -182,6 +182,14 @@ impl<'a> Cursor<'a> {
     }
 
     fn name(&mut self, marks: &mut Option<&mut Boundaries>) -> Result<NameRef<'a>, MessageError> {
+        self.read_name(marks, true)
+    }
+
+    fn read_name(
+        &mut self,
+        marks: &mut Option<&mut Boundaries>,
+        compression: bool,
+    ) -> Result<NameRef<'a>, MessageError> {
         let name = NameRef {
             packet: self.packet,
             start: self.pos,
@@ -210,6 +218,9 @@ impl<'a> Cursor<'a> {
                     pos += 1 + label.len();
                 }
                 Token::Pointer(target) => {
+                    if !compression {
+                        return Err(NameError::InvalidPointer.into());
+                    }
                     if segment == name.start {
                         self.pos = pos + 2;
                         // Replay can skip the suffix validated on the first pass.
@@ -228,15 +239,14 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    // RFC 2782 and RFC 6672 §2.5 forbid compressed targets. Starting
-    // at zero leaves no earlier legal pointer target, even after a label.
-    fn literal_name(bytes: &'a [u8]) -> Result<NameRef<'a>, MessageError> {
-        let mut target = Cursor {
-            packet: bytes,
-            pos: 0,
-        };
-        let name = target.name(&mut None)?;
-        if target.pos != bytes.len() {
+    // RFC 2782 and RFC 6672 §2.5 forbid pointers inside these targets.
+    // Keep packet offsets so later owners can point to their labels.
+    fn literal_name(
+        &mut self,
+        marks: &mut Option<&mut Boundaries>,
+    ) -> Result<NameRef<'a>, MessageError> {
+        let name = self.read_name(marks, false)?;
+        if self.pos != self.packet.len() {
             return Err(MessageError::InvalidData);
         }
         Ok(name)
@@ -273,9 +283,9 @@ impl<'a> Cursor<'a> {
                 priority: field.word()?,
                 weight: field.word()?,
                 port: field.word()?,
-                target: Self::literal_name(&field.packet[field.pos..])?,
+                target: field.literal_name(marks)?,
             },
-            39 => Rdata::Dname(Self::literal_name(bytes)?),
+            39 => Rdata::Dname(field.literal_name(marks)?),
             16 => {
                 check_txt(bytes)?;
                 Rdata::Txt(bytes)

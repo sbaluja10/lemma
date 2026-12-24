@@ -14,8 +14,12 @@ mod input {
         let label: u8 = kani::any();
         let hi: u8 = kani::any();
         let lo: u8 = kani::any();
-        let target = [1, label, hi | 0xc0, lo];
-        assert!(Cursor::literal_name(&target).is_err());
+        let packet = [0, 1, label, hi | 0xc0, lo];
+        let mut cursor = Cursor {
+            packet: &packet,
+            pos: 1,
+        };
+        assert!(cursor.literal_name(&mut None).is_err());
     }
 
     #[kani::proof]

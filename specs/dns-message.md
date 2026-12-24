@@ -81,6 +81,7 @@ ranges over every value of its type unless a narrower range is listed.
 | MSG-001, MSG-004 | [address_answer](../proofs/records.rs) | A complete response with one root-owned IN A record and four available data bytes parses exactly when RDLENGTH is 4. The answer iterator preserves the TTL and all address bytes. |
 | MSG-004 | [txt_partitions](../proofs/records.rs) | For every payload of 0–3 bytes, TXT validation agrees with an independent enumeration of valid string partitions. |
 | MSG-002 | [only_previous_boundaries](../proofs/compression.rs) | For every 14-bit target after a one-byte label and root, only the length and root offsets work. The label payload is arbitrary. |
+| MSG-002 | [pointer_after_literal_target](../proofs/compression.rs) | After a root-owned DNAME with one arbitrary one-byte label as its target, a following owner pointer can reference only the original root or the target's label and root. All 14-bit pointer offsets are checked. |
 | MSG-002 | [nested_replay_matches_validation](../proofs/compression.rs) | For a pointer to a compressed two-label name, validation and replay consume two bytes and return the same two arbitrary one-byte labels. The layout crosses a 64-bit boundary in the pointer map. |
 | MSG-001, MSG-002 | [cname_respects_encoded_length](../proofs/compression.rs) | A CNAME pointing to its root owner succeeds exactly at RDLENGTH 2 for every declared length and following byte. The cursor stops before that byte. |
 | MSG-005 | [opaque_record_is_not_interpreted_as_a_name](../proofs/compression.rs) | The record reader preserves type, class and 0–4 arbitrary bytes for types 29–65535 except DNAME (39) and IN SRV (33), consuming only the declared data. |
@@ -128,6 +129,15 @@ order values followed by exactly one uncompressed domain name. Reject
 compressed targets even if a pointer would lead to a valid name. Write
 the target literally, including suffixes shared with earlier names.
 Type 33 in other classes stays opaque.
+
+[RFC 3597 §4](https://www.rfc-editor.org/rfc/rfc3597#section-4) recommends
+accepting legacy compressed SRV targets. Lemma deliberately uses the
+stricter RFC 2782 format to keep one target encoding on input and output.
+The restriction applies inside the target. A later record owner can still
+refer to an earlier literal SRV or DNAME target under RFC 1035 §4.1.4.
+The parser records each label boundary, including the root, at its original
+packet offset. An [additional address fixture](../tests/messages.rs)
+exercises the complete SRV message and iterator path.
 
 [SRV-02 — Target semantics](https://www.rfc-editor.org/rfc/rfc2782#page-3).
 Preserve a root target, which signals that the service is unavailable.

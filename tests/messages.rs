@@ -149,3 +149,26 @@ fn nested_pointer_to_an_earlier_rdata_name() {
     packet[6..8].copy_from_slice(&u16::MAX.to_be_bytes());
     assert!(parse_message(&packet).is_err());
 }
+
+#[test]
+fn additional_address_can_point_to_literal_srv_target() {
+    let mut packet = Header {
+        questions: 1,
+        answers: 1,
+        additionals: 1,
+        ..Header::default()
+    }
+    .to_bytes()
+    .to_vec();
+    packet.extend_from_slice(b"\x04_sip\x04_tcp\x07example\0\0\x21\0\x01");
+    packet.extend_from_slice(b"\xc0\x0c\0\x21\0\x01\0\0\0\x3c\0\x14");
+    packet.extend_from_slice(b"\0\0\0\0\x13\xc4");
+    let target = packet.len() as u8;
+    packet.extend_from_slice(b"\x04host\x07example\0");
+    packet.extend_from_slice(&[192, target]);
+    packet.extend_from_slice(b"\0\x01\0\x01\0\0\0\x3c\0\x04\xc0\0\x02\x01");
+    let message = parse_message(&packet).unwrap();
+    let address = message.additionals().next().unwrap();
+    assert!(address.owner.labels().eq([&b"host"[..], b"example"]));
+    assert!(matches!(address.data, Rdata::A([192, 0, 2, 1])));
+}

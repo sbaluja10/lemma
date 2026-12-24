@@ -6,6 +6,38 @@ mod cursor {
     include!("../src/message.rs");
 
     #[kani::proof]
+    #[kani::unwind(4)]
+    fn pointer_after_literal_target() {
+        let byte: u8 = kani::any();
+        let target: u16 = kani::any();
+        kani::assume(target < 16384);
+        let [hi, lo] = (0xc000 | target).to_be_bytes();
+        // Root-owned DNAME with a one-octet target label. The next
+        // owner can refer to the first owner or either target token.
+        let packet = [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 39, 0, 1, 0, 0, 0, 0, 0, 3, 1, byte, 0, hi,
+            lo,
+        ];
+        let mut marks = Some(&mut [0u64; 256]);
+        let mut cursor = Cursor {
+            packet: &packet,
+            pos: 12,
+        };
+        cursor.record(&mut marks).unwrap();
+        assert_eq!(cursor.pos, 26);
+        let owner = cursor.name(&mut marks);
+        assert_eq!(owner.is_ok(), matches!(target, 12 | 23 | 25));
+        if let Ok(owner) = owner {
+            let mut labels = owner.labels();
+            if target == 23 {
+                assert!(matches!(labels.next(), Some([v]) if *v == byte));
+            }
+            assert!(labels.next().is_none());
+            assert_eq!(cursor.pos, 28);
+        }
+    }
+
+    #[kani::proof]
     #[kani::unwind(3)]
     fn only_previous_boundaries() {
         // A one-byte label starts at 12. Its payload at 13 is never a target.

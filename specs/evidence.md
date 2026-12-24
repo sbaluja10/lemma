@@ -38,7 +38,7 @@ Unlinked harnesses can check additional implementation invariants.
 | Rule | Scope | Kani harnesses | Boundary or gap |
 | --- | --- | --- | --- |
 | MSG-001 | Partial | field_boundaries count_never_wraps root_question_round_trip section_counts_and_opaque_bytes short_output_never_succeeds | Fixed sections and length arithmetic. |
-| MSG-002 | Partial | only_previous_boundaries nested_replay_matches_validation cname_respects_encoded_length | Fixed pointer layouts. |
+| MSG-002 | Partial | only_previous_boundaries pointer_after_literal_target nested_replay_matches_validation cname_respects_encoded_length | Fixed pointer layouts. |
 | MSG-003 | Direct | query_cardinality | Every opcode and question count at the cardinality check. |
 | MSG-004 | Partial | ipv4_and_ipv6_lengths address_answer txt_partitions compressed_mx compressed_soa mx_wire_order soa_wire_order | Selected records, TXT up to three bytes. |
 | MSG-005 | Partial | opaque_record_is_not_interpreted_as_a_name owner_compression_is_byte_exact longest_exact_suffix | Restricted types, payloads and suffix layouts. |
