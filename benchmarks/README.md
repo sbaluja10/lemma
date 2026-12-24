@@ -238,3 +238,28 @@ and none on hits. Hickory sent three, two and zero respectively. These
 differences affect elapsed time. The fixture cannot estimate the cost of
 additional probes for deeper names or establish a consistent speed
 difference between the two Lemma configurations.
+
+## Resolver cache
+
+Run `cargo bench --locked --bench cache -- --sample-count 300 --sample-size 1024`
+here. The [fixture](benches/cache.rs) uses the public blocking API with a
+single in-memory authority. Warm hits query A after populating either A
+alone or A and AAAA. Replacement alternates two names at capacity one,
+including the authority callback, parsing and eviction. No sockets or
+competitor libraries are timed.
+
+[Apple M4 results](apple-m4-cache.csv), Rust 1.100.1, default bench profile.
+The same fixture was built against bfade20 and the inline pair layout.
+Nine rounds rotated these binaries with an intermediate single-type
+prototype. The CSV retains the baseline and shipped layout. Medians of
+run medians in nanoseconds per call were as follows.
+
+| Scenario | bfade20 | Inline pair |
+| --- | ---: | ---: |
+| One type cached | 74.69 | 71.43 |
+| Two types cached | 83.17 | 71.71 |
+| Replace one | 806.3 | 742.8 |
+
+The replacement case used eight allocations per call, down from nine.
+These results describe short, uncontended lookups. They exclude concurrent
+waiters, larger type sets and network latency.

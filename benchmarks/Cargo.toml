@@ -36,3 +36,7 @@ features = ["rt", "time", "net"]
 [[bench]]
 name = "recursion"
 harness = false
+
+[[bench]]
+name = "cache"
+harness = false

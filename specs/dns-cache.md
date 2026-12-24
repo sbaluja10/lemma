@@ -79,6 +79,12 @@ labels and 16-bit types. Equality and the bytes supplied to the hasher
 agree with ASCII folding and exact type matching. This does not prove
 hash collision freedom or the behavior of the map.
 
+The [bucket](../src/cache_bucket.rs) holds one or two distinct question
+types inline. A third type promotes it to a map. Kani checks matching for
+all type pairs, name-wide reuse and removal of either member of a pair.
+A test covers insertion, promotion, retrieval and eviction through the
+cache, including the entry count. Map operations remain outside the proof.
+
 Run `kani proofs/cache.rs` for the production [policy](../src/cache_policy.rs).
 The harnesses check strict time comparisons over arbitrary integer ticks
 and bounded admission and publication over valid counts, including

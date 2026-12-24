@@ -69,13 +69,13 @@ Unlinked harnesses can check additional implementation invariants.
 
 | Rule | Scope | Kani harnesses | Boundary or gap |
 | --- | --- | --- | --- |
-| CAC-R01 | Partial | flight_key_identity | Tuple equality and hash input for every pair of one-byte labels and types. Excludes map lookup and NXDOMAIN buckets. |
+| CAC-R01 | Partial | flight_key_identity single_bucket_scope paired_bucket_eviction | One-byte key hash inputs, name-wide and one- or two-type lookup. Excludes map lookup and promotion. |
 | CAC-R02 | Partial | freshness_and_deadline joined_lookup_deadline | All ordered ticks represented as u64. No clock or locking proof. |
 | CAC-R03 | Partial | flight_key_identity bounded_admission joined_lookup_deadline | A matching flight takes priority on a miss. Excludes map mutation, wake-ups and concurrent schedules. |
-| CAC-R04 | Partial | cache_scope_and_failure_lifetime consistent_publication dependency_admission | Scope, publication and bounded admission before map mutation. |
+| CAC-R04 | Partial | cache_scope_and_failure_lifetime consistent_publication dependency_admission single_bucket_scope | Scope, publication and bounded admission before map mutation. |
 | CAC-R05 | Partial | cache_scope_and_failure_lifetime finite_failure_lifetime freshness_and_deadline | Error lifetimes and freshness. Excludes storage under contention. |
 | CAC-R06 | Partial | zone_outage_requires_all_failures ds_stays_on_parent_side route_publication | Outage trigger, DS eligibility, expiry and replacement policy. Excludes actual map mutation and concurrent recovery. |
-| CAC-R07 | Partial | bounded_admission consistent_publication dependency_admission | Capacity arithmetic starting at consistent counts. No lock or map mutation proof. |
+| CAC-R07 | Partial | bounded_admission consistent_publication dependency_admission paired_bucket_eviction | Capacity arithmetic starting at consistent counts. No lock or map mutation proof. |
 | LOC-01 | Partial | loopback_by_type | Two-byte prefix and all ASCII casings of localhost. |
 | LOC-02 | Partial | no_public_resolution | One mixed-case invalid suffix. |
 | LOC-03 | Partial | no_public_resolution | One mixed-case onion suffix. |

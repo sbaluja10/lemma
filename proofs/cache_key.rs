@@ -52,3 +52,56 @@ fn flight_key_identity() {
     assert_eq!(stream, [3, 1, fold(a), 0, first, second]);
     assert_eq!(stream == trace(&right), equal);
 }
+
+#[allow(dead_code)]
+#[path = "../src/cache_bucket.rs"]
+mod bucket;
+
+#[kani::proof]
+#[kani::unwind(2)]
+fn single_bucket_scope() {
+    use bucket::Bucket;
+    let stored: u16 = kani::any();
+    let asked: u16 = kani::any();
+    let value: u32 = kani::any();
+    let nx = Bucket::Nx(value);
+    let typed = Bucket::Small((stored, value), None);
+    assert_eq!(nx.len(), 1);
+    assert_eq!(typed.len(), 1);
+    assert_eq!(nx.get(asked), Some(&value));
+    assert_eq!(typed.get(asked).is_some(), asked == stored);
+    assert_eq!(typed.get(stored), Some(&value));
+}
+
+#[kani::proof]
+#[kani::unwind(2)]
+fn paired_bucket_eviction() {
+    use bucket::Bucket;
+    let a: u16 = kani::any();
+    let b: u16 = kani::any();
+    kani::assume(a != b);
+    let x: u32 = kani::any();
+    let y: u32 = kani::any();
+    let mut entries = Bucket::Small((a, x), Some((b, y)));
+    assert_eq!(entries.len(), 2);
+    let asked: u16 = kani::any();
+    let expected = if asked == a {
+        Some(x)
+    } else if asked == b {
+        Some(y)
+    } else {
+        None
+    };
+    assert_eq!(entries.get(asked).copied(), expected);
+    let (ty, old, kept, value) = if kani::any() {
+        (a, x, b, y)
+    } else {
+        (b, y, a, x)
+    };
+    assert_eq!(entries.remove(ty), (old, false));
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries.any_type(), kept);
+    assert!(entries.get(ty).is_none());
+    assert_eq!(entries.get(kept), Some(&value));
+    assert_eq!(entries.remove(kept), (value, true));
+}

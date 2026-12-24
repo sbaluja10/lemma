@@ -31,29 +31,12 @@ impl<V, E> Flight<V, E> {
 
 type Entry<V, E> = Arc<Flight<V, E>>;
 
-enum Bucket<V, E> {
-    Nx(Entry<V, E>),
-    Typed(HashMap<u16, Entry<V, E>>),
-}
-
-impl<V, E> Bucket<V, E> {
-    fn get(&self, ty: u16) -> Option<&Entry<V, E>> {
-        match self {
-            Self::Nx(entry) => Some(entry),
-            Self::Typed(entries) => entries.get(&ty),
-        }
-    }
-
-    fn len(&self) -> usize {
-        match self {
-            Self::Nx(_) => 1,
-            Self::Typed(entries) => entries.len(),
-        }
-    }
-}
+#[path = "cache_bucket.rs"]
+mod bucket;
+use bucket::Bucket;
 
 struct State<V, E> {
-    ready: HashMap<Name, Bucket<V, E>>,
+    ready: HashMap<Name, Bucket<Entry<V, E>>>,
     count: usize,
     flights: HashMap<Key, Entry<V, E>>,
 }
@@ -61,20 +44,11 @@ struct State<V, E> {
 impl<V, E> State<V, E> {
     fn evict(&mut self, name: &Name, ty: u16) -> Entry<V, E> {
         self.count -= 1;
-        match self.ready.get_mut(name).unwrap() {
-            Bucket::Nx(entry) => {
-                let victim = entry.clone();
-                self.ready.remove(name);
-                victim
-            }
-            Bucket::Typed(entries) => {
-                let victim = entries.remove(&ty).unwrap();
-                if entries.is_empty() {
-                    self.ready.remove(name);
-                }
-                victim
-            }
+        let (victim, empty) = self.ready.get_mut(name).unwrap().remove(ty);
+        if empty {
+            self.ready.remove(name);
         }
+        victim
     }
 
     fn publish(
@@ -84,7 +58,7 @@ impl<V, E> State<V, E> {
         fresh: bool,
         flight: &Entry<V, E>,
         now: Instant,
-    ) -> Option<Bucket<V, E>> {
+    ) -> Option<Bucket<Entry<V, E>>> {
         let nx_expiry = match self.ready.get(&name) {
             Some(Bucket::Nx(entry)) => entry.completed().unwrap().expiry,
             _ => None,
@@ -104,16 +78,13 @@ impl<V, E> State<V, E> {
             if scope == Scope::Name {
                 self.ready.insert(name, Bucket::Nx(flight.clone()));
             } else {
-                let Bucket::Typed(entries) = self
-                    .ready
-                    .entry(name)
-                    .or_insert_with(|| Bucket::Typed(HashMap::new()))
-                else {
-                    unreachable!()
-                };
-                // Only one flight can own this question.
-                let previous = entries.insert(ty, flight.clone());
-                debug_assert!(previous.is_none());
+                use std::collections::hash_map::Entry;
+                match self.ready.entry(name) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(Bucket::Small((ty, flight.clone()), None));
+                    }
+                    Entry::Occupied(mut slot) => slot.get_mut().add(ty, flight.clone()),
+                }
             }
         }
         retired
@@ -292,10 +263,7 @@ impl<V: Clone, E: Clone> Cache<V, E> {
                 Admission::Insert => None,
                 Admission::Replace => {
                     let (owner, bucket) = state.ready.iter().next().unwrap();
-                    let ty = match bucket {
-                        Bucket::Nx(_) => qtype,
-                        Bucket::Typed(entries) => *entries.keys().next().unwrap(),
-                    };
+                    let ty = bucket.any_type();
                     let owner = owner.clone();
                     Some(state.evict(&owner, ty))
                 }
@@ -412,6 +380,32 @@ mod tests {
             cache.get_or_resolve(&Name::ROOT, 1, Instant::now(), "late", || panic!()),
             Err("late")
         );
+    }
+
+    #[test]
+    fn promotion_preserves_each_question_and_counts_each_slot() {
+        let cache = TestCache::new(4);
+        let name = Name::from_ascii("example.org.").unwrap();
+        let lower = Name::from_ascii("EXAMPLE.ORG.").unwrap();
+        let types = [28, 1, 15, 16];
+        for (i, &ty) in types.iter().enumerate() {
+            cache
+                .get_or_resolve(&name, ty, later(), "late", || Ok((ty, later())))
+                .unwrap();
+            for &stored in &types[..=i] {
+                assert_eq!(cache.ready(&lower, stored, later()), Some(Ok(stored)));
+            }
+            assert_eq!(cache.state.lock().unwrap().count, i + 1);
+        }
+        cache
+            .get_or_resolve(&Name::ROOT, 1, later(), "late", || Ok((99, later())))
+            .unwrap();
+        let retained = types
+            .iter()
+            .filter(|&&ty| cache.ready(&name, ty, later()).is_some())
+            .count();
+        assert_eq!(retained, 3);
+        assert_eq!(cache.state.lock().unwrap().count, 4);
     }
 
     #[test]
