@@ -218,3 +218,26 @@ impl Egress {
         self.check(id, |p| p.allows_ip(ip))
     }
 }
+
+impl Egress {
+    /// Open a named TCP connection using a host-resolved, pinned endpoint.
+    /// The trusted caller must resolve the name itself, choose the port and
+    /// bind the application protocol (e.g. TLS server name) to the same host.
+    /// Never accept a guest-supplied name/address association.
+    ///
+    /// Both permissions must hold in one policy version. The check is the
+    /// authorization point. Later revocation does not cancel an in-flight dial.
+    pub fn connect_tcp(
+        &self,
+        id: u64,
+        host: &str,
+        endpoint: std::net::SocketAddr,
+        timeout: std::time::Duration,
+    ) -> std::io::Result<std::net::TcpStream> {
+        if !self.check(id, |p| p.allows_domain(host) && p.allows_ip(endpoint.ip())) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        // No shard lock held during network I/O. Never resolve again here.
+        std::net::TcpStream::connect_timeout(&endpoint, timeout)
+    }
+}

@@ -231,3 +231,19 @@ assert!(!table.allows_domain(42, "api.example.org"));
 Call `set` again to replace a policy. The host must enforce decisions and
 manage existing connections. See [policy semantics](specs/egress.md).
 Run `cargo run --release --example egress_bench` for lookup and update timings.
+
+### Enforcing a named TCP connection
+
+Use `table.connect_tcp(id, host, endpoint, timeout)` in a trusted host dialer.
+The host resolves the name, selects a permitted port and supplies a pinned
+`SocketAddr`. Never trust a guest-provided name/IP pair. Both name and IP
+must be allowed together. Bind TLS and HTTP to the same name and recheck
+redirects. The host must prevent direct guest bypass and manage revocation.
+
+Run `cargo run --release --example egress_http` for a loopback HTTP comparison.
+For a VM, run the example with `--serve` on an isolated test network only
+(it listens on all IPv4 interfaces on port 18080 and expects the exact test
+request). Pass the VM's `IP:18080` to the client example. It prints CSV for
+2,000 alternating-order pairs after 100 warmup pairs, with 100,000 policies.
+There is a 2 ms pause before each pair. Each timing spans a fresh TCP dial through reading the full fixed response.
+DNS, TLS, connection reuse and socket teardown are excluded.

@@ -137,3 +137,41 @@ fn live_updates() {
     e.set(1, Arc::new(Policy::default()));
     assert!(!e.allows_domain(1, "a.org"));
 }
+
+#[test]
+fn tcp_requires_both_permissions_before_dial() {
+    use std::{io::ErrorKind, net::TcpListener, time::Duration};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let table = Egress::default();
+    let dial = || table.connect_tcp(7, "api.example.org", addr, Duration::from_secs(2));
+    let denied = || assert_eq!(dial().unwrap_err().kind(), ErrorKind::PermissionDenied);
+    let both = Arc::new(Policy::compile(&["*.example.org", "127.0.0.0/8"]).unwrap());
+    table.set(8, both.clone());
+    denied();
+    let name = Arc::new(Policy::compile(&["*.example.org"]).unwrap());
+    let ip = Arc::new(Policy::compile(&["127.0.0.1"]).unwrap());
+    table.set(7, name.clone());
+    denied();
+    table.set(7, ip.clone());
+    denied();
+    table.set(7, both);
+    let client = dial().unwrap();
+    assert_eq!(client.peer_addr().unwrap(), addr);
+    assert_eq!(listener.accept().unwrap().1, client.local_addr().unwrap());
+    table.remove(7);
+    denied();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for _ in 0..1000 {
+                table.set(7, name.clone());
+                table.set(7, ip.clone());
+            }
+        });
+        for _ in 0..2000 {
+            denied();
+        }
+    });
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
