@@ -2,20 +2,32 @@
 set -euo pipefail
 shopt -s failglob
 
-# Keep laptop memory use predictable. Hosted runners can check independent
-# files concurrently. Kani names each artifact after its proof file.
+# Keep the SOA wire proof, which has a large SAT instance, out of the
+# concurrent group. Each proof file still runs once, even after failures.
 jobs=1
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
     jobs=2
 fi
-
-# Each invocation gets exactly one path. xargs continues after exit 1 and
-# returns a failing status if any worker failed. Never split a filename.
+status=0
 proofs=(proofs/*.rs)
-printf '%s\0' "${proofs[@]}" | xargs -0 -n 1 -P "$jobs" bash -c '
-    echo "Verifying $1"
-    if ! kani "$1"; then
-        echo "Verification failed for $1" >&2
-        exit 1
+parallel=()
+for proof in "${proofs[@]}"; do
+    if [[ $proof == proofs/rdata_writer.rs ]]; then
+        echo "Verifying $proof"
+        kani "$proof" || status=1
+    else
+        parallel+=("$proof")
     fi
-' verify
+done
+
+# xargs continues after exit 1 and fails if any worker failed.
+if (( ${#parallel[@]} )); then
+    printf '%s\0' "${parallel[@]}" | xargs -0 -n 1 -P "$jobs" bash -c '
+        echo "Verifying $1"
+        if ! kani "$1"; then
+            echo "Verification failed for $1" >&2
+            exit 1
+        fi
+    ' verify || status=1
+fi
+exit "$status"

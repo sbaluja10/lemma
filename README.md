@@ -129,7 +129,8 @@ from 0 to 65,535 bytes. See the [verification evidence](specs/dns-header.md#veri
 for the properties and scope of each proof.
 
 GitHub Actions checks every `proofs/*.rs` file on pushes and pull requests,
-two files at a time. Local runs use one worker to limit memory use.
+up to two files at a time. The SOA writer proof runs separately to limit
+peak memory. Local runs use one worker.
 The **Kani proofs** check fails if any proof fails or no proof files are found.
 With Kani 0.69.0 installed, run the same suite locally with `bash scripts/verify.sh` from the repository root.
 
