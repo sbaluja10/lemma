@@ -13,13 +13,26 @@ learned nameserver endpoint.
 | `invalid.` | NXDOMAIN | [RFC 6761 §6.4](https://www.rfc-editor.org/rfc/rfc6761#section-6.4) |
 | `onion.` | NXDOMAIN | [RFC 7686 §2](https://www.rfc-editor.org/rfc/rfc7686#section-2) |
 | `test.` | NXDOMAIN | [RFC 6761 §6.2](https://www.rfc-editor.org/rfc/rfc6761#section-6.2) |
-| RFC 1918 IPv4 reverse zones | NXDOMAIN | [RFC 6761 §6.1](https://www.rfc-editor.org/rfc/rfc6761#section-6.1) |
+| Local reverse zones | See below | [RFC 6303 §§3–4](https://www.rfc-editor.org/rfc/rfc6303#section-3), [RFC 6598 §4](https://www.rfc-editor.org/rfc/rfc6598#section-4) |
 
-The reverse zones under `in-addr.arpa.` are `10`, `168.192` and
-`16.172` through `31.172` inclusive. Set `Config::forward_private_zones`
-only with roots that serve the intended private namespace. It enables
-upstream resolution for these zones and `test.` only. The separate
-`allow_private` switch controls learned destination addresses.
+## Local reverse zones
+
+An exact zone name has NS and SOA records. Other supported questions at
+that name return NODATA. Descendants return NXDOMAIN. NS points to the
+zone itself. SOA uses the zone for MNAME, `nobody.invalid.` for RNAME and
+a zero negative lifetime. These are library results without a server AA
+bit. Localhost PTR mappings are outside this empty-zone policy.
+
+- IPv4 includes the RFC 1918 blocks, 0/8, 127/8, 169.254/16, all three
+  TEST-NET blocks, the limited broadcast address and shared 100.64/10.
+- IPv6 includes the unspecified and loopback addresses, fd00::/8,
+  fe80::/10 and 2001:db8::/32. Match whole nibble labels in reverse order.
+
+Set `Config::forward_private_zones` only with trusted private roots that
+handle these questions locally. This single switch delegates all listed
+reverse zones and `test.` to those roots. Per-zone overrides and custom
+SOA settings are not implemented. The separate `allow_private` switch
+controls learned destination addresses.
 
 Local policy uses zero TTL, so synthesized results do not outlive their
 lookup. This is a library decision. RFC 6761 allows immediate negative
@@ -29,7 +42,7 @@ does not cover all special-use registrations or multicast DNS.
 
 ## Evidence
 
-[Three Kani harnesses](../proofs/special.rs) exercise the production policy.
+[Six Kani harnesses](../proofs/special.rs) exercise the production policy.
 
 - For every type, forwarding flag, two-byte prefix label and ASCII casing
   of localhost, the selected result matches the type table.
@@ -38,6 +51,16 @@ does not cover all special-use registrations or multicast DNS.
 - The subnet predicate accepts exactly decimal 16–31 for an arbitrary
   two-byte subnet under 172, and only 168 among three-byte subnets under
   192. Three-byte subnets under 10 are unconstrained.
+- The shared subnet check accepts exactly decimal 64–127 for arbitrary
+  two- and three-byte labels without leading zeroes.
+- For three single-octet labels in network order, the IPv6 check recognizes
+  the local and link-local prefixes in either ASCII case.
+- For every type and apex flag the empty-zone answer follows the table
+  above. This assumes correct selection of the zone.
+
+The forward-name proofs assert that no reverse lookup is invoked. Tests
+cover the connection from full reverse names to the individual predicates,
+including both 32-nibble IPv6 names and adjacent public ranges.
 
 [Integration tests](../tests/recursive.rs) check that aliases, private
 reverse queries, binary labels and supplied glue obey the network boundary.

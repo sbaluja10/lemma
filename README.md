@@ -39,9 +39,9 @@ Enable [bounded QNAME minimisation](specs/qname-minimisation.md) with
 Use a separate network policy to limit reachable destinations.
 
 [Special-use names](specs/special-use-names.md) including `localhost`,
-`.onion`, `.invalid`, `.test` and RFC 1918 reverse zones are handled locally
-by default. Private DNS deployments can opt into forwarding `.test` and
-private reverse queries with `Config::forward_private_zones`.
+`.onion`, `.invalid`, `.test` and private, shared and link-local reverse zones
+are handled locally by default. Private DNS deployments can opt into forwarding `.test` and
+all listed reverse zones to trusted private roots with `Config::forward_private_zones`.
 
 The [message codec](specs/dns-message.md), [header](specs/dns-header.md)
 and [name](specs/dns-names.md) APIs are also available separately.
@@ -144,6 +144,8 @@ To run individual proofs, use the following commands.
 - `kani proofs/name.rs` checks token decoding and [selected name shapes](specs/dns-names.md#verification-evidence).
 - `kani proofs/message.rs` checks [message properties and bounds](specs/dns-message.md#verification-evidence).
 - `kani proofs/resolution.rs` checks TTLs, work accounting, response decisions and selected zone boundaries.
+- `kani proofs/routes.rs` checks candidate order and DS parent selection.
+- `kani proofs/referral.rs` checks [nameserver address admission and deduplication](specs/recursive-resolution.md#selecting-servers).
 - `kani proofs/response.rs` checks [classification of parsed sections](specs/recursive-resolution.md#classifying-parsed-sections).
 - `kani proofs/minimise.rs` checks bounded suffix selection.
 - `kani proofs/dname.rs` checks literal targets and bounded DNAME substitution.

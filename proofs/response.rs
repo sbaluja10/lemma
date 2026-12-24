@@ -371,3 +371,36 @@ fn alias_with_unrequested_address() {
     assert_eq!(rejected(alias, other), other.class == 1);
     assert_eq!(rejected(other, alias), other.class == 1);
 }
+
+// RFC 6672 §3. Check acceptance after suffix substitution.
+#[kani::proof]
+#[kani::unwind(4)]
+fn dname_requires_authority() {
+    let [t, c]: [u8; 2] = kani::any();
+    let target = Name::from_labels([&[t][..]]).unwrap();
+    let supplied = Name::from_labels([&[c][..]]).unwrap();
+    let present: bool = kani::any();
+    let overflow: bool = kani::any();
+    let mut flags = response_header().flags;
+    flags.authoritative = kani::any();
+    let code: u8 = kani::any();
+    kani::assume(code <= 15);
+    flags.response_code = BaseRcode::new(code).unwrap();
+    let ttl = kani::any();
+    let replacement = if overflow {
+        Err(NameError::NameTooLong)
+    } else {
+        Ok(Some(target))
+    };
+    let result = response::dname(flags, replacement, present.then_some(&supplied), ttl);
+    let agrees = !present || t.to_ascii_lowercase() == c.to_ascii_lowercase();
+    let redirect = flags.authoritative && !overflow && agrees && matches!(code, 0 | 3);
+    let too_long = flags.authoritative && overflow && !present && matches!(code, 0 | 6);
+    assert_eq!(matches!(result, Some(Decision::TooLong)), too_long);
+    assert_eq!(matches!(result, Some(Decision::Dname(..))), redirect);
+    assert_eq!(result.is_none(), !redirect && !too_long);
+    if let Some(Decision::Dname(next, lifetime)) = result {
+        assert!(matches!(next.as_wire(), [1, a, 0] if *a == t));
+        assert_eq!(lifetime, ttl);
+    }
+}

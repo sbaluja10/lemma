@@ -97,18 +97,10 @@ pub(crate) fn classify<'a>(
         return None;
     }
     if let Some(replacement) = redirect {
-        if !flags.authoritative || (qtype != 5 && !records.is_empty()) {
+        if qtype != 5 && !records.is_empty() {
             return None;
         }
-        return match (replacement, flags.response_code.value()) {
-            (Ok(Some(target)), 0 | 3) if alias.as_ref().is_none_or(|cname| *cname == target) => {
-                Some(Decision::Dname(Box::new(target), lifetime))
-            }
-            (Err(crate::NameError::NameTooLong), 0 | 6) if alias.is_none() => {
-                Some(Decision::TooLong)
-            }
-            _ => None,
-        };
+        return dname(flags, replacement, alias.as_ref(), lifetime);
     }
     // RFC 6672 §3.4 discourages caching an unvalidated DNAME RR.
     if direct_dname && qtype == 39 {
@@ -156,4 +148,23 @@ pub(crate) fn classify<'a>(
         lifetime = negative.unwrap_or(0);
     }
     Some(Decision::Complete(status, records, lifetime))
+}
+
+/// Evaluate the result of strict suffix substitution at a validated owner.
+pub(crate) fn dname(
+    flags: crate::Flags,
+    replacement: Result<Option<Name>, crate::NameError>,
+    alias: Option<&Name>,
+    lifetime: u32,
+) -> Option<Decision> {
+    if !flags.authoritative {
+        return None;
+    }
+    match (replacement, flags.response_code.value()) {
+        (Ok(Some(target)), 0 | 3) if alias.is_none_or(|cname| *cname == target) => {
+            Some(Decision::Dname(Box::new(target), lifetime))
+        }
+        (Err(crate::NameError::NameTooLong), 0 | 6) if alias.is_none() => Some(Decision::TooLong),
+        _ => None,
+    }
 }

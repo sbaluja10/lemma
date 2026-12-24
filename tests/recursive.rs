@@ -559,10 +559,10 @@ fn local_answers_never_reach_a_root_even_with_cache_disabled() {
         "x.onion",
         "invalid",
         "one.two.INVALID",
-        "10.in-addr.arpa",
+        "1.10.in-addr.arpa",
         "9.8.7.10.IN-ADDR.ARPA",
         "1.0.16.172.in-addr.arpa",
-        "31.172.in-addr.arpa",
+        "2.31.172.in-addr.arpa",
         "1.2.168.192.in-addr.arpa",
     ] {
         assert_eq!(
@@ -630,7 +630,12 @@ fn private_reverse_override_is_narrow_and_uses_whole_labels() {
                 respond: |_: IpAddr, q: &Name, _: u16| address(q, &OTHER),
             },
         );
-        for q in ["10.in-addr.arpa", "private.test"] {
+        for q in [
+            "1.10.in-addr.arpa",
+            "private.test",
+            "a.d.f.ip6.arpa",
+            "3.64.100.in-addr.arpa",
+        ] {
             let expected = if forward {
                 Status::Positive
             } else {
@@ -655,7 +660,7 @@ fn private_reverse_override_is_narrow_and_uses_whole_labels() {
             resolver.resolve(&binary, 1).unwrap().status,
             Status::Positive
         );
-        assert_eq!(history.lock().unwrap().len(), if forward { 8 } else { 6 });
+        assert_eq!(history.lock().unwrap().len(), if forward { 10 } else { 6 });
     }
 }
 
@@ -823,6 +828,8 @@ fn late_failure_cannot_retire_another_lookups_new_route() {
 fn hostile_referrals_fall_back_without_contacting_advertised_traps() {
     use lemma::transport::DnsTransport;
     use std::{net::UdpSocket, thread};
+    const BAD_ALIAS: [u8; 4] = [93, 184, 216, 32];
+    const BAD_DENIAL: [u8; 4] = [93, 184, 216, 33];
     const GOOD: [u8; 4] = [93, 184, 216, 34];
     const TRAP: [u8; 4] = [93, 184, 216, 35];
     struct Isolated {
@@ -839,7 +846,7 @@ fn hostile_referrals_fall_back_without_contacting_advertised_traps() {
         ) -> io::Result<Vec<u8>> {
             self.path.lock().unwrap().push(server.ip());
             assert!(
-                [ROOT, PARENT, OTHER, GOOD]
+                [ROOT, PARENT, OTHER, BAD_ALIAS, BAD_DENIAL, GOOD]
                     .map(IpAddr::from)
                     .contains(&server.ip()),
                 "untrusted destination {server}"
@@ -857,7 +864,7 @@ fn hostile_referrals_fall_back_without_contacting_advertised_traps() {
     };
     let config = Config {
         roots: vec![ROOT.into(), PARENT.into(), OTHER.into()],
-        max_exchanges: 4,
+        max_exchanges: 6,
         timeout: limit,
         attempt_timeout: limit,
         ..Config::default()
@@ -909,7 +916,7 @@ fn hostile_referrals_fall_back_without_contacting_advertised_traps() {
         &[rr(&binary, Rdata::Ns((&ns).into()))],
         &[rr(&ns, Rdata::A(&TRAP))],
     ));
-    // Only the matching public address is eligible. The other records
+    // Only matching public addresses are eligible. The other records
     // would redirect the resolver or inject a false answer for the client.
     send(reply(
         &q,
@@ -926,14 +933,30 @@ fn hostile_referrals_fall_back_without_contacting_advertised_traps() {
                 &ns,
                 Rdata::Aaaa(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 127, 0, 0, 1]),
             ),
+            rr(&ns, Rdata::A(&BAD_ALIAS)),
+            rr(&ns, Rdata::A(&BAD_DENIAL)),
             rr(&name("NS.CHILD.example"), Rdata::A(&GOOD)),
         ],
     ));
+    // Both contradictory authoritative replies must leave the remaining
+    // server eligible. Chasing the alias would also change the wire question.
+    let unrelated_type = rr(&q, Rdata::Aaaa(&[0; 16]));
+    let target = name("trap.example");
+    send(reply(
+        &q,
+        1,
+        true,
+        0,
+        &[rr(&q, Rdata::Cname((&target).into())), unrelated_type],
+        &[],
+        &[],
+    ));
+    send(reply(&q, 1, true, 3, &[unrelated_type], &[], &[]));
     send(address(&q, &CHILD));
     client.join().unwrap();
     assert_eq!(
         *path.lock().unwrap(),
-        [ROOT, PARENT, OTHER, GOOD].map(IpAddr::from)
+        [ROOT, PARENT, OTHER, BAD_ALIAS, BAD_DENIAL, GOOD].map(IpAddr::from)
     );
 }
 
@@ -1434,4 +1457,70 @@ fn nameserver_dependencies_do_not_follow_previously_cached_aliases() {
         ResolveError::AliasedNameserver
     );
     assert_eq!(history.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn reverse_zones_keep_private_names_local_and_distinguish_the_apex() {
+    let history = History::default();
+    let resolver = Resolver::new(
+        Config::default(),
+        Network {
+            history: history.clone(),
+            respond: |_: IpAddr, q: &Name, _: u16| address(q, &OTHER),
+        },
+    );
+    let zeros = "0.".repeat(31);
+    let loopback = format!("1.{zeros}ip6.arpa");
+    let unspecified = format!("0.{zeros}ip6.arpa");
+    for zone in [
+        "10.in-addr.arpa",
+        "31.172.in-addr.arpa",
+        "168.192.in-addr.arpa",
+        "0.in-addr.arpa",
+        "127.in-addr.arpa",
+        "254.169.in-addr.arpa",
+        "2.0.192.in-addr.arpa",
+        "100.51.198.in-addr.arpa",
+        "113.0.203.in-addr.arpa",
+        "255.255.255.255.in-addr.arpa",
+        "64.100.in-addr.arpa",
+        "127.100.in-addr.arpa",
+        "d.F.iP6.ArPa",
+        "8.e.f.ip6.arpa",
+        "B.E.F.ip6.arpa",
+        "8.b.d.0.1.0.0.2.ip6.arpa",
+        &loopback,
+        &unspecified,
+    ] {
+        let apex = name(zone);
+        assert_eq!(resolver.resolve(&apex, 12).unwrap().status, Status::NoData);
+        let ns = resolver.resolve(&apex, 2).unwrap();
+        assert!(matches!(&*ns.records, [lemma::Value::Ns(n)] if **n == apex));
+        let soa = resolver.resolve(&apex, 6).unwrap();
+        assert!(
+            matches!(&*soa.records, [lemma::Value::Soa(s)] if s.mname == apex && s.rname == name("nobody.invalid") && s.minimum == 0)
+        );
+        assert_eq!(
+            resolver
+                .resolve(&name(&format!("1.{zone}")), 12)
+                .unwrap()
+                .status,
+            Status::NxDomain
+        );
+    }
+    assert!(history.lock().unwrap().is_empty());
+    for public in [
+        "63.100.in-addr.arpa",
+        "128.100.in-addr.arpa",
+        "7.e.f.ip6.arpa",
+        "c.e.f.ip6.arpa",
+        "fd.ip6.arpa",
+        "8.b.d.1.1.0.0.2.ip6.arpa",
+    ] {
+        assert_eq!(
+            resolver.resolve(&name(public), 1).unwrap().status,
+            Status::Positive
+        );
+    }
+    assert_eq!(history.lock().unwrap().len(), 6);
 }

@@ -1,14 +1,14 @@
 //! Blocking, iterative resolution. See specs/recursive-resolution.md.
 use crate::routes::Routes;
 use crate::{
-    answer::own,
     cache::Cache,
     edns, minimise, policy,
+    referral::{self, add_server},
     response::{classify, Decision},
     roots,
     special::{self, Local},
     transport::{DnsTransport, Exchange},
-    Answer, Message, Name, Rdata, Status, Value,
+    Answer, Message, Name, Status, Value,
 };
 use std::collections::{hash_map::Entry, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -19,7 +19,6 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 const MAX_DEPTH: usize = 16;
-const MAX_SERVERS: usize = 32;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -31,7 +30,7 @@ pub struct Config {
     pub cache_capacity: usize,
     /// Permit learned non-public destinations only on trusted private DNS networks.
     pub allow_private: bool,
-    /// Ask configured roots about .test and RFC 1918 reverse zones on private networks.
+    /// Forward .test and local reverse zones only to trusted private roots.
     pub forward_private_zones: bool,
     /// Discover delegation points with bounded, shorter A questions first.
     pub minimise_qname: bool,
@@ -199,6 +198,19 @@ impl<T: Exchange> Resolver<T> {
             let (status, records) = match local {
                 Local::LoopbackV4 => (Status::Positive, vec![Value::A(Ipv4Addr::LOCALHOST)]),
                 Local::LoopbackV6 => (Status::Positive, vec![Value::Aaaa(Ipv6Addr::LOCALHOST)]),
+                Local::ZoneNs => (Status::Positive, vec![Value::Ns(Box::new(name.clone()))]),
+                Local::ZoneSoa => (
+                    Status::Positive,
+                    vec![Value::Soa(Box::new(crate::ZoneInfo {
+                        mname: name.clone(),
+                        rname: Name::from_ascii("nobody.invalid.").unwrap(),
+                        serial: 1,
+                        refresh: 3600,
+                        retry: 1200,
+                        expire: 604800,
+                        minimum: 0,
+                    }))],
+                ),
                 Local::NoData => (Status::NoData, vec![]),
                 Local::NxDomain => (Status::NxDomain, vec![]),
             };
@@ -291,7 +303,7 @@ impl<T: Exchange> Resolver<T> {
                                 cut.external.push((ns.clone(), 28));
                             }
                             for ip in answer.addresses() {
-                                self.add_server(&mut cut.servers, ip);
+                                add_server(self.config.allow_private, &mut cut.servers, ip);
                             }
                             if !cut.servers.is_empty() {
                                 cut.expires = cut.expires.map(|end| end.min(answer.expires));
@@ -465,20 +477,6 @@ impl<T: Exchange> Resolver<T> {
         Ok(step)
     }
 
-    /// True when this address is present after admission, including duplicates.
-    fn add_server(&self, servers: &mut Vec<IpAddr>, ip: IpAddr) -> bool {
-        if !self.config.allow_private && !policy::public(ip) {
-            return false;
-        }
-        if !servers.contains(&ip) {
-            if servers.len() == MAX_SERVERS {
-                return false;
-            }
-            servers.push(ip);
-        }
-        true
-    }
-
     fn interpret(
         &self,
         message: &Message<'_>,
@@ -507,88 +505,26 @@ impl<T: Exchange> Resolver<T> {
             Decision::Alias(target, lifetime) => Some(Step::Alias(target, expires(lifetime))),
             Decision::Dname(target, lifetime) => Some(Step::Dname(target, expires(lifetime))),
             Decision::TooLong => Some(Step::TooLong),
-            Decision::Referral => self
-                .referral(message, name, qtype, zone)
-                .map(|d| Step::Delegate(Box::new(d))),
-        }
-    }
-
-    fn referral(
-        &self,
-        message: &Message<'_>,
-        name: &Name,
-        qtype: u16,
-        zone: &Name,
-    ) -> Option<Delegation> {
-        let mut child = None;
-        let mut targets = Vec::new();
-        let mut complete = true;
-        let mut ttl = u32::MAX;
-        for rr in message.authorities().filter(|rr| rr.class == 1) {
-            let Rdata::Ns(ns) = rr.data else { continue };
-            let owner = own(rr.owner);
-            if !policy::closer(name, zone, &owner) || child.as_ref().is_some_and(|n| *n != owner) {
-                return None;
-            }
-            ttl = ttl.min(policy::ttl(rr.ttl));
-            child = Some(owner);
-            let target = own(ns);
-            // Never let an NS name bypass local policy via supplied glue.
-            if targets.contains(&target) {
-                continue;
-            }
-            if targets.len() >= MAX_SERVERS
-                || special::lookup(&target, 1, self.config.forward_private_zones).is_some()
-            {
-                complete = false;
-                continue;
-            }
-            targets.push(target);
-        }
-        let parent = zone;
-        let zone = child?;
-        if !policy::eligible_cut(qtype, name.as_wire().len(), zone.as_wire().len()) {
-            return None;
-        }
-        let external: Vec<_> = targets
-            .iter()
-            .filter(|ns| !policy::within(ns, &zone))
-            .map(|ns| (ns.clone(), 1))
-            .collect();
-        let mut servers = Vec::new();
-        let mut covered = [false; MAX_SERVERS];
-        for rr in message.additionals().filter(|rr| rr.class == 1) {
-            let ip = match rr.data {
-                Rdata::A(addr) => IpAddr::from(*addr),
-                Rdata::Aaaa(addr) => IpAddr::from(*addr),
-                _ => continue,
-            };
-            if let Some(index) = targets
-                .iter()
-                .position(|ns| policy::accept_glue(parent, ns, rr.owner))
-            {
-                ttl = ttl.min(policy::ttl(rr.ttl));
-                if self.add_server(&mut servers, ip) {
-                    covered[index] = true;
-                } else {
-                    complete = false;
-                }
+            Decision::Referral => {
+                let next = referral::select(
+                    message.authorities(),
+                    message.additionals(),
+                    name,
+                    qtype,
+                    zone,
+                    self.config.allow_private,
+                    self.config.forward_private_zones,
+                )?;
+                Some(Step::Delegate(Box::new(Delegation {
+                    zone: next.zone,
+                    servers: next.servers,
+                    external: next.external,
+                    reachability: next.reachability,
+                    seen: 0,
+                    round: 0,
+                    expires: Some(expires(next.ttl)),
+                })))
             }
         }
-        if servers.is_empty() && external.is_empty() {
-            return None;
-        }
-        complete &= external.is_empty() && covered[..targets.len()].iter().all(|&ok| ok);
-        let reachability = policy::Reachability::new(complete, servers.len());
-        servers.reverse();
-        Some(Delegation {
-            reachability,
-            seen: 0,
-            round: 0,
-            zone,
-            servers,
-            external,
-            expires: Some(Instant::now() + Duration::from_secs(u64::from(ttl))),
-        })
     }
 }

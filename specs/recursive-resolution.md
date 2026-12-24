@@ -110,8 +110,25 @@ multiple servers, including RES-02 sibling glue and outside-zone targets.
 A loopback hierarchy rejects mixed delegation owners, a suffix beginning
 inside a binary label, unrelated additional records, loopback, link-local
 and IPv4-mapped IPv6 glue. The test verifies the exact destination trace
-and reuse of the accepted answer. These scenarios do not prove full
+and reuse of the accepted answer after two more authorities send
+contradictory CNAME and NXDOMAIN responses. These scenarios do not prove full
 traversal or arbitrary response safety.
+
+### Selecting servers
+
+The [route proofs](../proofs/routes.rs) check the first eligible suffix
+for every question type and buffer length from 1 to 255 with sufficient
+space for the examined label lengths. Label contents are arbitrary.
+A two-label fixture checks the entire sequence, DS exclusion and root
+termination. These checks exclude clock access and concurrent map updates.
+
+The [referral proofs](../proofs/referral.rs) check insertion after
+owner matching. An arbitrary IPv4 address tried twice with either private
+address setting is stored exactly once if eligible, and otherwise omitted.
+With an arbitrary IPv6 address already present, an eligible IPv4 address
+is appended without changing the prior entry. These checks use the
+[IP policy](../src/policy.rs), whose exclusions are tested independently
+in the resolution harnesses. They exclude full sections and capacity limits.
 
 ### Classifying parsed sections
 

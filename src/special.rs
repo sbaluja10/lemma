@@ -1,21 +1,36 @@
 //! Local answers for RFC 6761 §§6.1–6.4 and RFC 7686 §2.
 use crate::Name;
 
+#[path = "reverse.rs"]
+pub(crate) mod reverse;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Local {
     LoopbackV4,
     LoopbackV6,
+    ZoneNs,
+    ZoneSoa,
     NoData,
     NxDomain,
 }
 
 /// Match only at label boundaries. A payload can contain dots and zero octets.
 pub(crate) fn lookup(name: &Name, qtype: u16, forward_private_zones: bool) -> Option<Local> {
-    let mut suffix = [&[][..]; 4];
+    lookup_with(name, qtype, forward_private_zones, reverse::lookup)
+}
+
+// Only the ARPA path needs to inspect labels beyond the final two.
+pub(crate) fn lookup_with(
+    name: &Name,
+    qtype: u16,
+    forward_private_zones: bool,
+    reverse_lookup: impl FnOnce(&Name, &[u8], u16) -> Option<Local>,
+) -> Option<Local> {
+    let mut suffix = [&[][..]; 2];
     for label in name.labels() {
-        suffix = [suffix[1], suffix[2], suffix[3], label];
+        suffix = [suffix[1], label];
     }
-    let [fourth, third, second, last] = suffix;
+    let [second, last] = suffix;
     if last.eq_ignore_ascii_case(b"localhost") {
         return Some(match qtype {
             1 => Local::LoopbackV4,
@@ -26,13 +41,13 @@ pub(crate) fn lookup(name: &Name, qtype: u16, forward_private_zones: bool) -> Op
     if last.eq_ignore_ascii_case(b"invalid") || last.eq_ignore_ascii_case(b"onion") {
         return Some(Local::NxDomain);
     }
-    if !forward_private_zones
-        && (last.eq_ignore_ascii_case(b"test")
-            || (last.eq_ignore_ascii_case(b"arpa")
-                && second.eq_ignore_ascii_case(b"in-addr")
-                && private_reverse(fourth, third)))
-    {
-        return Some(Local::NxDomain);
+    if !forward_private_zones {
+        if last.eq_ignore_ascii_case(b"test") {
+            return Some(Local::NxDomain);
+        }
+        if last.eq_ignore_ascii_case(b"arpa") {
+            return reverse_lookup(name, second, qtype);
+        }
     }
     None
 }

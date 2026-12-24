@@ -120,6 +120,8 @@ mod cache;
 #[cfg(not(kani))]
 mod policy;
 #[cfg(not(kani))]
+mod referral;
+#[cfg(not(kani))]
 mod resolver;
 #[cfg(not(kani))]
 mod response;

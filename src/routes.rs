@@ -17,6 +17,22 @@ pub(crate) struct Routes {
     entries: Mutex<HashMap<Box<[u8]>, Arc<Route>>>,
 }
 
+/// Candidates for an already folded, expanded wire name. Each item
+/// begins at a label boundary. Root hints are managed separately.
+pub(crate) fn ancestors(mut suffix: &[u8], qtype: u16) -> impl Iterator<Item = &[u8]> {
+    let full_len = suffix.len();
+    std::iter::from_fn(move || {
+        while suffix[0] != 0 {
+            let candidate = suffix;
+            suffix = &suffix[1 + usize::from(suffix[0])..];
+            if policy::eligible_cut(qtype, full_len, candidate.len()) {
+                return Some(candidate);
+            }
+        }
+        None
+    })
+}
+
 impl Routes {
     pub fn new(capacity: usize) -> Self {
         Self {
@@ -35,20 +51,15 @@ impl Routes {
         let wire = name.as_wire();
         key[..wire.len()].copy_from_slice(wire);
         key[..wire.len()].make_ascii_lowercase();
-        let mut suffix = &key[..wire.len()];
-        if suffix[0] != 0 && !policy::eligible_cut(qtype, wire.len(), suffix.len()) {
-            suffix = &suffix[1 + usize::from(suffix[0])..];
-        }
         let mut entries = self.entries.lock().unwrap();
         let now = Instant::now();
-        while suffix[0] != 0 {
+        for suffix in ancestors(&key[..wire.len()], qtype) {
             if let Some(route) = entries.get(suffix) {
                 if now < route.expires {
                     return Some(Arc::clone(route));
                 }
                 entries.remove(suffix);
             }
-            suffix = &suffix[1 + usize::from(suffix[0])..];
         }
         None
     }

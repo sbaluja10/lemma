@@ -27,6 +27,13 @@ one-byte owner and one-byte target, every payload combination preserves the
 prefix and replaces exactly a matching ancestor. A binary-label fixture
 excludes a false suffix starting inside label data.
 
+The [decision proof](../proofs/response.rs) checks DN-03 after substitution.
+For every base response code, authority bit, effective TTL and pair of
+one-octet target labels, accept only authoritative NOERROR or NXDOMAIN
+with an absent or matching CNAME. Compare letters without case and preserve
+the substituted spelling. For overflow, accept only authoritative NOERROR
+or YXDOMAIN with no CNAME. Selecting the DNAME owner is outside this proof.
+
 [Integration tests](../tests/recursive.rs) exercise literal output,
 a matching or inconsistent supplied CNAME, zero TTL, direct owner
 queries, overflow and a rewrite discovered during minimisation. They do
