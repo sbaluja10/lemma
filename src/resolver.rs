@@ -3,7 +3,7 @@ use crate::routes::Routes;
 use crate::{
     cache::Cache,
     edns,
-    iteration::{self, Next, ProbeResult, Purpose},
+    iteration::{self, Attempt, Next, ProbeResult, Purpose},
     minimise, policy,
     referral::{self, add_server},
     response::{classify, Decision},
@@ -100,13 +100,16 @@ type Step = iteration::Step<Arc<Answer>, Box<Delegation>, Instant>;
 
 type AttemptKey = (Name, u16, IpAddr);
 
+type Replay = Option<Box<ProbeResult<Step>>>;
+
 struct Work {
     deadline: Instant,
     remaining: u16,
     active: Vec<(Name, u16)>,
     // Failed attempts stay empty. Successful A probes can be replayed
     // within this resolution, but only under the same authority.
-    attempts: HashMap<AttemptKey, Option<Box<ProbeResult<Step>>>>,
+    first: Option<(AttemptKey, Replay)>,
+    attempts: HashMap<AttemptKey, Replay>,
 }
 
 #[derive(Clone)]
@@ -166,6 +169,7 @@ impl<T: Exchange> Resolver<T> {
                     deadline,
                     remaining: self.config.max_exchanges,
                     active: Vec::new(),
+                    first: None,
                     attempts: HashMap::new(),
                 };
                 let answer = self.search(name, qtype, Purpose::Client, &mut work)?;
@@ -314,16 +318,22 @@ impl<T: Exchange> Resolver<T> {
                     continue;
                 }
             }
-            let step = match work.attempts.entry((asked.clone(), ty, server)) {
-                Entry::Occupied(prior) => {
+            let key = (asked.clone(), ty, server);
+            let slot =
+                iteration::claim(&mut work.first, key, |key| match work.attempts.entry(key) {
+                    Entry::Occupied(entry) => Attempt::Repeated(entry.into_mut().as_ref()),
+                    Entry::Vacant(entry) => Attempt::Fresh(entry.insert(None)),
+                });
+            let step = match slot {
+                Attempt::Repeated(prior) => {
                     cut.reachability.record(false);
-                    let Some(saved) = prior.get().as_ref().and_then(|p| p.replay(&cut.zone)) else {
+                    let Some(saved) = prior.and_then(|p| p.replay(&cut.zone)) else {
                         hint = None;
                         continue;
                     };
                     Some(saved)
                 }
-                Entry::Vacant(entry) => {
+                Attempt::Fresh(entry) => {
                     let start = Instant::now();
                     let step = iteration::dispatch(
                         &mut work.remaining,
@@ -348,7 +358,7 @@ impl<T: Exchange> Resolver<T> {
                             );
                         }
                     }
-                    entry.insert(ProbeResult::save(probe.is_some(), &cut.zone, step.as_ref()));
+                    *entry = ProbeResult::save(probe.is_some(), &cut.zone, step.as_ref());
                     step
                 }
             };

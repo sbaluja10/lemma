@@ -62,6 +62,26 @@ add the cost of constructing the client. Fresh A varied considerably
 between passes. The data cannot isolate EDNS overhead. Differences in
 runtime, scheduling, packet counts and policy all affect latency.
 
+## Reusing minimisation probes
+
+The preceding results predate the [progress cache](../specs/qname-minimisation.md).
+[Ten further runs per revision](apple-m4-resolvers/probe-reuse.csv) repeated
+the new-A workload with minimisation enabled. Each revision used five
+forward/reverse pairs on the same Mac. In each pass, seven rounds of 256
+new names followed an unmeasured lookup under the same authority.
+
+| Build | Lemma median (µs) | Lemma queries per lookup | Unbound worker median (µs) |
+| --- | ---: | ---: | ---: |
+| 1296a2e | 204.77 | 3 | 82.38 |
+| 026929a | 64.88 | 1 | 82.21 |
+
+The first lookup still probes both intermediate suffixes. While those
+hints are live, the next name needs just its final query. Unbound sent
+one query in both warm runs. These are medians of run medians.
+The two revision batches ran sequentially. Timing changes can include
+system noise, while the packet reduction held across every measured round.
+The comparison assumes a single server and warm, positive intermediates.
+
 ## Reproduce
 
 From this directory, run `cargo bench --locked --bench recursion` for

@@ -188,3 +188,23 @@ impl<S: Clone> ProbeResult<S> {
         (self.zone == *zone).then(|| self.step.clone())
     }
 }
+
+/// Claim a unique (name, type, endpoint) before starting an exchange.
+/// A repeated failure is distinct from a question never attempted.
+pub(crate) enum Attempt<'a, V> {
+    Fresh(&'a mut Option<V>),
+    Repeated(Option<&'a V>),
+}
+
+/// Keep the first key inline. Only distinct later keys use the transaction map.
+pub(crate) fn claim<'a, K: Eq, V>(
+    first: &'a mut Option<(K, Option<V>)>,
+    key: K,
+    overflow: impl FnOnce(K) -> Attempt<'a, V>,
+) -> Attempt<'a, V> {
+    match first {
+        None => Attempt::Fresh(&mut first.insert((key, None)).1),
+        Some((stored, value)) if *stored == key => Attempt::Repeated(value.as_ref()),
+        Some(_) => overflow(key),
+    }
+}

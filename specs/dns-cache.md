@@ -74,6 +74,13 @@ even if a client has already followed it.
 
 ## Verification
 
+[Hash input](../proofs/hash_input.rs) checks the production `Name` hash
+for all expanded lengths 1–255, including arbitrary bytes after the
+active name. Exactly the length octet followed by the active bytes
+enters the hasher. Only ASCII A–Z are folded. Valid label lengths are
+below 64, so they cannot change during folding. This proof assumes
+only the storage length and includes byte strings outside the DNS grammar.
+
 [Key identity](../proofs/cache_key.rs) checks every pair of one-byte
 labels and 16-bit types. Equality and the bytes supplied to the hasher
 agree with ASCII folding and exact type matching. This does not prove

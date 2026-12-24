@@ -259,3 +259,46 @@ fn dispatch_budget_and_window() {
         assert_eq!(result, response);
     }
 }
+
+// Arbitrary keys stand for equality classes of (name, type, endpoint).
+// Exercise the first claim, repeats of failures and successes, and a
+// distinct lookup whose answer is supplied by the overflow map.
+#[kani::proof]
+fn first_attempt_identity() {
+    use iteration::{claim, Attempt};
+    let first: u16 = kani::any();
+    let next: u16 = kani::any();
+    let saved: Option<u32> = kani::any();
+    let other: Option<u32> = kani::any();
+    let mut slot = None;
+    let Attempt::Fresh(entry) = claim(&mut slot, first, |_| unreachable!()) else {
+        unreachable!()
+    };
+    assert!(entry.is_none());
+    *entry = saved;
+    let mut called = false;
+    let vacant: bool = kani::any();
+    let mut fresh = None;
+    let result = claim(&mut slot, next, |key| {
+        called = true;
+        assert_eq!(key, next);
+        if vacant {
+            Attempt::Fresh(&mut fresh)
+        } else {
+            Attempt::Repeated(other.as_ref())
+        }
+    });
+    assert_eq!(called, next != first);
+    match result {
+        Attempt::Fresh(entry) => {
+            assert!(next != first && vacant);
+            *entry = Some(42);
+        }
+        Attempt::Repeated(value) => {
+            assert!(next == first || !vacant);
+            assert_eq!(value.copied(), if next == first { saved } else { other });
+        }
+    }
+    assert_eq!(fresh, (next != first && vacant).then_some(42));
+    assert_eq!(slot, Some((first, saved)));
+}

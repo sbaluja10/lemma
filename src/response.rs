@@ -84,6 +84,11 @@ pub(crate) fn classify<'a>(
         let kind = rr.data.kind();
         ordinary_data |= !matches!(kind, 5 | 24 | 25 | 30 | 46 | 47);
         if kind == qtype {
+            // Allocate only at the first match. Limit the initial reservation
+            // because the answer count includes unrelated records.
+            if records.is_empty() {
+                records = Vec::with_capacity(usize::from(header.answers).min(16));
+            }
             records.push(rr.data.retained());
         } else if kind != 5 {
             continue;

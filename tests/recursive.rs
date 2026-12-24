@@ -1692,3 +1692,38 @@ fn minimisation_progress_is_private_to_one_endpoint_and_requires_capacity() {
         );
     }
 }
+
+// Repeated failed destinations in either storage slot must not spend
+// the remaining exchange that can reach the working server.
+#[test]
+fn repeated_roots_share_the_attempt_budget_across_both_slots() {
+    let history = History::default();
+    let transport = Network {
+        history: history.clone(),
+        respond: |ip, q: &Name, ty| {
+            if ip == IpAddr::from(OTHER) {
+                address(q, &CHILD)
+            } else {
+                reply(q, ty, false, 2, &[], &[], &[])
+            }
+        },
+    };
+    let config = Config {
+        roots: [ROOT, PARENT, ROOT, PARENT, OTHER]
+            .map(IpAddr::from)
+            .to_vec(),
+        max_exchanges: 3,
+        ..Config::default()
+    };
+    let resolver = Resolver::new(config, transport);
+    let host = name("distinct.example");
+    let result = resolver.resolve(&host, 1).unwrap();
+    assert_eq!(result.addresses().next(), Some(IpAddr::from(CHILD)));
+    let asked: Vec<_> = history
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(ip, _, _)| *ip)
+        .collect();
+    assert_eq!(asked, [ROOT, PARENT, OTHER].map(IpAddr::from));
+}

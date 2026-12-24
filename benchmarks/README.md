@@ -268,3 +268,45 @@ run medians in nanoseconds per call were as follows.
 The replacement case used eight allocations per call, down from nine.
 These results describe short, uncontended lookups. They exclude concurrent
 waiters, larger type sets and network latency.
+
+### Cache lookup and single-server resolution
+
+[Paired measurements](apple-m4-cache-paths.csv) compare 026929a with the
+batched name hash, inline first attempt and bounded answer allocation.
+Apple M4, arm64 macOS 27.4, Rust 1.100.1, Divan 0.1.21, default bench
+profile. Times are medians of 12 round medians in ns per lookup.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Cached root A | 45.63 | 44.82 |
+| Cached A | 71.35 | 48.65 |
+| Cached A beside AAAA | 71.14 | 48.91 |
+| Cached mixed-case name | 98.14 | 61.37 |
+| Cached 255-byte name | 483.45 | 93.42 |
+| No cache, one address | 399.75 | 280.50 |
+| Replace with one address | 760.40 | 519.05 |
+| Replace with four addresses | 837.45 | 642.15 |
+| Replace with twelve addresses | 1390.50 | 1092.50 |
+
+Run `python3 compare_cache.py 026929a` in this directory with the
+baseline commit available locally. The [runner](compare_cache.py)
+exports that revision's library into a temporary directory. Both builds
+use the current benchmark source and locked dependencies. It builds both
+before timing, discards a warm-up pair and balances binary and workload
+order. Each round uses 300 samples of 1024 lookups per workload. Inspect
+the raw logs and summary under `target/measurements/cache-comparison/`.
+Use only trusted local revisions.
+
+Sampling the mixed-case workload with macOS `sample` showed repeated
+writes to the standard library hasher. The resolver now supplies the
+length and folded name in one write. The map still uses Rust's default
+randomised hashing. Root names use a two-byte buffer. A separate
+[proof](../proofs/hash_input.rs) checks every input length.
+
+A single exchange now keeps the first attempt inline. On a matching
+record the classifier reserves at most 16 initial slots, then grows as
+needed. The single-address replacement case dropped from eight to seven
+allocations per call and avoided a shrink. These combined measurements
+include synthetic packet construction on misses. Hits use pre-parsed names.
+They exclude sockets, contention and time spent waiting for remote servers.
+The sub-nanosecond difference on root hits is too small to generalise.

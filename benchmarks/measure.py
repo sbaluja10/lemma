@@ -31,6 +31,8 @@ def medians(log, suite):
     expected = {
         "headers": READERS | BASELINES,
         "names": NAME_CASES,
+        "cache": {"one_type_hit", "two_type_hit", "mixed_case_hit", "maximum_hit",
+                  "root_hit", "uncached_one", "replace_one", "replace_four", "replace_twelve"},
         "messages": {"first_a_lemma", "first_a_domain", "first_a_hickory"},
     }[suite]
     if results.keys() != expected:
@@ -40,7 +42,7 @@ def medians(log, suite):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("suite", choices=["headers", "names", "messages"], nargs="?", default="headers")
+    parser.add_argument("suite", choices=["headers", "names", "messages", "cache"], nargs="?", default="headers")
     suite = parser.parse_args().suite
     output = OUTPUT if suite == "headers" else OUTPUT / suite
     output.mkdir(parents=True, exist_ok=True)

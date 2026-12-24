@@ -95,7 +95,10 @@ The resolver tries a cached route before the roots, falls back to remaining
 parent candidates, and keeps AAAA discovery available if IPv4 fails.
 A complete delegated address set that fails to respond stops ancestor
 retries and returns `ZoneUnavailable`. Within
-one resolution a destination is tried once per name and type. The shared
+one resolution a destination is tried once per name and type. The
+first attempted question and endpoint stay inline for the lifetime of
+the resolution. Distinct subsequent attempts use a map. A failed
+attempt occupies its key even when there is no replayable value. The shared
 budget can still run out before all alternatives are reached. The library
 supports optional [EDNS(0)](edns.md) and [QNAME minimisation](qname-minimisation.md).
 [DNAME substitutions](dname.md) share the CNAME work and lifetime limits.
@@ -112,6 +115,12 @@ Running a public recursive service requires additional protections.
   one exchange is charged, including on failure, with a window equal
   to the smaller duration. The clock, work sharing across calls and
   transport are outside this proof.
+- RES-05 — The first-attempt proof checks two abstract keys and arbitrary
+  optional replay tokens. A repeated first key returns the original token
+  or a recorded failure without consulting the map. A distinct key
+  consults the map exactly once and cannot overwrite the first slot.
+  This assumes key equality and map operations. A scripted lookup
+  checks repeated failed endpoints with a three-exchange budget.
 - RES-01 — For single-octet labels in a three-label query, a two-label
   candidate and one-label current zone, a closer cut matches exactly
   the query's last two labels after ASCII folding. A separate binary-label

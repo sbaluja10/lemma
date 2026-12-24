@@ -195,10 +195,19 @@ impl Eq for Name {}
 
 impl Hash for Name {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.len.hash(state);
-        for byte in self.as_wire() {
-            byte.to_ascii_lowercase().hash(state);
+        // The root needs only a two-byte key.
+        if self.len == 1 {
+            state.write(&[1, self.wire[0].to_ascii_lowercase()]);
+            return;
         }
+        // One fixed-size copy, then one length-prefixed write. Only the
+        // active wire bytes participate, including the root terminator.
+        let mut bytes = [0; MAX_NAME_LEN + 1];
+        bytes[0] = self.len;
+        bytes[1..].copy_from_slice(&self.wire);
+        let n = usize::from(self.len);
+        bytes[1..=n].make_ascii_lowercase();
+        state.write(&bytes[..=n]);
     }
 }
 

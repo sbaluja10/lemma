@@ -29,7 +29,7 @@ Unlinked harnesses can check additional implementation invariants.
 | HDR-R05 | Direct | reply_echoes_query_fields | Every query header at the reply constructor. |
 | NAM-R01 | Partial | every_name_token decodes_maximum_label | All token widths, selected complete names. |
 | NAM-R02 | Partial | label_and_name_limits encodes_maximum_label decodes_maximum_label | Length arithmetic and one maximum label, not arbitrary compositions. |
-| NAM-R03 | Partial | expands_binary_suffix active_question_cycle flight_key_identity | Selected binary labels, single-octet label equality and hash input. |
+| NAM-R03 | Partial | expands_binary_suffix active_question_cycle flight_key_identity folded_cache_bytes | Selected binary labels, single-octet equality and all expanded lengths for hash input. |
 | NAM-R04 | Partial | pointer_targets_strictly_decrease pointer_encoding_is_lossless rejects_a_label_pointer_cycle compresses_an_entire_name | Pointer arithmetic and bounded layouts. |
 | NAM-R05 | Partial | expands_binary_suffix compresses_an_entire_name | Two concrete layouts with arbitrary label octets. |
 
@@ -58,20 +58,20 @@ Unlinked harnesses can check additional implementation invariants.
 | RES-02 | Partial | exact_glue_for_a_sibling learned_ipv4_excludes_special_ranges learned_ipv6_is_global_unicast_only learned_address_admission distinct_servers_keep_their_order address_family_fallback apex_authority_selection apex_glue_selection full_address_set | One NS and IPv4 glue at a one-byte apex, one sibling shape and a full candidate list. Excludes arbitrary sections. |
 | RES-03 | Partial | authority_and_error_rules address_admission cname_redirect owner_and_question_must_match two_aliases_with_authority alias_with_unrequested_address address_octets retained_bytes retained_names retained_soa | Classifier fixtures and action table. Excludes arbitrary answer sections and traversal. |
 | RES-04 | Partial | lifetime_limits negative_with_soa unrelated_soa_and_wrong_type | All TTL pairs, selected negative evidence. |
-| RES-05 | Partial | budget_is_monotone dispatch_budget_and_window active_question_cycle full_dependency_path | Request dispatch and entry checks. Excludes clock sampling, the shared work object and I/O. |
+| RES-05 | Partial | budget_is_monotone dispatch_budget_and_window active_question_cycle full_dependency_path first_attempt_identity | Request dispatch, entry checks and inline attempt identity. Excludes clock sampling, the shared work object and I/O. |
 | RES-06 | Direct | question_type_partition | All 16-bit types at the admissibility predicate. |
 | RES-07 | Partial | stable_small_rrset address_set_lifetime | Equality patterns through eight values and TTL reduction for two A records. Excludes large-set hashing and cache publication. |
 | QM-01 | Partial | binary_labels_are_indivisible first_eligible_suffix original_or_probe_question | Suffix selection and route ordering. Excludes the route map. |
 | QM-02 | Partial | progress_and_bounds ten_round_limit per_authority_disclosure budget_is_monotone dispatch_budget_and_window | Exact counts and per-request dispatch. Fallback paths remain open. |
 | QM-03 | Partial | probe_progress_and_alias_policy per_authority_disclosure | Probe action and per-authority progress. Actual parent stack restoration is tested. |
-| QM-04 | Partial | replay_only_same_authority | Admission and replay under a one-label authority. Excludes transaction map keying and shared cache separation. |
+| QM-04 | Partial | replay_only_same_authority first_attempt_identity | Admission and replay under a one-label authority. Excludes transaction map keying and shared cache separation. |
 | QM-05 | Partial | probe_hint_scope | Every IP pair and ordered clock inputs at the reuse predicate. One-byte zones. Excludes map lookup and publication. |
 
 ## [Cache](dns-cache.md) and [local answers](special-use-names.md)
 
 | Rule | Scope | Kani harnesses | Boundary or gap |
 | --- | --- | --- | --- |
-| CAC-R01 | Partial | flight_key_identity single_bucket_scope paired_bucket_eviction | One-byte key hash inputs, name-wide and one- or two-type lookup. Excludes map lookup and promotion. |
+| CAC-R01 | Partial | flight_key_identity folded_cache_bytes single_bucket_scope paired_bucket_eviction | Full-length name hashing, single-label equality, name-wide and one- or two-type lookup. Excludes map lookup and promotion. |
 | CAC-R02 | Partial | freshness_and_deadline joined_lookup_deadline | All ordered ticks represented as u64. No clock or locking proof. |
 | CAC-R03 | Partial | flight_key_identity bounded_admission joined_lookup_deadline | A matching flight takes priority on a miss. Excludes map mutation, wake-ups and concurrent schedules. |
 | CAC-R04 | Partial | cache_scope_and_failure_lifetime consistent_publication dependency_admission single_bucket_scope | Scope, publication and bounded admission before map mutation. |
