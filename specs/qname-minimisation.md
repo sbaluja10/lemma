@@ -46,6 +46,15 @@ advance without overflow, that a ten-step schedule reaches the full
 name for all DNS label counts, and that a binary two-byte label remains
 intact in a three-label fixture. These checks assume valid names.
 
+[Iteration proofs](../proofs/iteration.rs) check the action after a
+classified answer, CNAME, referral or overflow. A shorter probe can only
+advance on an answer or CNAME. A final nameserver dependency rejects
+a CNAME. A second check varies two one-octet authority labels, probe
+status and an optional expiry token. Only a successful probe can be
+saved. A replay under the same case-insensitive authority returns the
+original token unchanged. The enclosing transaction map is assumed to
+supply the right question and server.
+
 [Scripted tests](../tests/recursive.rs) check the actual upstream trace,
 including an intermediate alias, reuse of a matching probe, restoration
 of the parent's disclosure level after failure, and a maximum-length

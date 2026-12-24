@@ -2,7 +2,9 @@
 use crate::routes::Routes;
 use crate::{
     cache::Cache,
-    edns, iteration, minimise, policy,
+    edns,
+    iteration::{self, Next, ProbeResult, Purpose},
+    minimise, policy,
     referral::{self, add_server},
     response::{classify, Decision},
     roots,
@@ -92,11 +94,9 @@ impl Default for Resolver<DnsTransport> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Purpose {
-    Client,
-    Nameserver,
-}
+type Step = iteration::Step<Arc<Answer>, Box<Delegation>, Instant>;
+
+type AttemptKey = (Name, u16, IpAddr);
 
 struct Work {
     deadline: Instant,
@@ -104,21 +104,7 @@ struct Work {
     active: Vec<(Name, u16)>,
     // Failed attempts stay empty. Successful A probes can be replayed
     // within this resolution, but only under the same authority.
-    attempts: HashMap<(Name, u16, IpAddr), Option<Box<ProbeResult>>>,
-}
-
-struct ProbeResult {
-    zone: Name,
-    step: Step,
-}
-
-#[derive(Clone)]
-enum Step {
-    Done(Arc<Answer>),
-    Alias(Box<Name>, Instant),
-    Dname(Box<Name>, Instant),
-    TooLong,
-    Delegate(Box<Delegation>),
+    attempts: HashMap<AttemptKey, Option<Box<ProbeResult<Step>>>>,
 }
 
 #[derive(Clone)]
@@ -326,11 +312,11 @@ impl<T: Exchange> Resolver<T> {
             let step = match work.attempts.entry((asked.clone(), ty, server)) {
                 Entry::Occupied(prior) => {
                     cut.reachability.record(false);
-                    let Some(saved) = prior.get().as_ref().filter(|p| p.zone == cut.zone) else {
+                    let Some(saved) = prior.get().as_ref().and_then(|p| p.replay(&cut.zone)) else {
                         hint = None;
                         continue;
                     };
-                    Some(saved.step.clone())
+                    Some(saved)
                 }
                 Entry::Vacant(entry) => {
                     if !policy::charge(&mut work.remaining) {
@@ -338,17 +324,7 @@ impl<T: Exchange> Resolver<T> {
                     }
                     let deadline = now + self.config.attempt_timeout.min(work.deadline - now);
                     let step = self.request(&mut cut, server, asked, ty, deadline, &mut last)?;
-                    let saved = if probe.is_some() {
-                        step.as_ref().map(|s| {
-                            Box::new(ProbeResult {
-                                zone: cut.zone.clone(),
-                                step: s.clone(),
-                            })
-                        })
-                    } else {
-                        None
-                    };
-                    entry.insert(saved);
+                    entry.insert(ProbeResult::save(probe.is_some(), &cut.zone, step.as_ref()));
                     step
                 }
             };
@@ -363,49 +339,28 @@ impl<T: Exchange> Resolver<T> {
                 return Err(ResolveError::Timeout);
             }
             let Some(step) = step else { continue };
-            if let Some((_, seen)) = probe {
-                if matches!(step, Step::Done(_) | Step::Alias(..)) {
-                    cut.round += 1;
-                    // An intermediate answer says nothing about the final
-                    // RRset. Never chase its CNAME or infer descendant NXDOMAIN.
-                    cut.seen = seen;
-                    cut.servers.push(server);
-                    continue;
-                }
-            }
-            // RFC 2181 §10.3. An NS target cannot be an alias. Do not
-            // query its destination or use this reply to seed the route cache.
-            if purpose == Purpose::Nameserver && matches!(step, Step::Alias(..) | Step::Dname(..)) {
-                return Err(ResolveError::AliasedNameserver);
-            }
-            if let Some(end) = cut.expires {
+            let next = step.next(name, qtype, purpose, probe.as_ref())?;
+            if let Some(end) = cut.expires.filter(|_| !matches!(next, Next::Advance(_))) {
                 self.routes.remember(&cut.zone, server, end)
             }
-            match step {
-                Step::Done(answer) => return Ok(answer),
-                Step::Dname(mut target, expires) => {
-                    // A probe only substitutes its own suffix. Restore the
-                    // hidden prefix before resuming the original lookup.
-                    if let Some((suffix, _)) = probe {
-                        *target = name
-                            .substitute(&suffix, &target)
-                            .map_err(|_| ResolveError::NameTooLong)?
-                            .expect("probe uses a strict suffix");
-                    }
-                    if qtype == 5 {
-                        return Ok(Arc::new(Answer {
-                            canonical_name: name.clone(),
-                            status: Status::Positive,
-                            records: Box::new([Value::Cname(target)]),
-                            expires,
-                            followed_alias: false,
-                        }));
-                    }
-                    return self.follow(&target, qtype, expires, work);
+            match next {
+                Next::Advance(seen) => {
+                    cut.round += 1;
+                    cut.seen = seen;
+                    cut.servers.push(server);
                 }
-                Step::TooLong => return Err(ResolveError::NameTooLong),
-                Step::Alias(target, expires) => return self.follow(&target, qtype, expires, work),
-                Step::Delegate(mut child) => {
+                Next::Return(answer) => return Ok(answer),
+                Next::Synthesize(target, expires) => {
+                    return Ok(Arc::new(Answer {
+                        canonical_name: name.clone(),
+                        status: Status::Positive,
+                        records: Box::new([Value::Cname(target)]),
+                        expires,
+                        followed_alias: false,
+                    }));
+                }
+                Next::Follow(target, expires) => return self.follow(&target, qtype, expires, work),
+                Next::Delegate(mut child) => {
                     // A fallback parent keeps its original disclosure level.
                     child.round = cut.round + usize::from(probe.is_some());
                     if !cut.servers.is_empty() || !cut.external.is_empty() {

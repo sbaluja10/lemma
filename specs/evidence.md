@@ -47,8 +47,8 @@ Unlinked harnesses can check additional implementation invariants.
 | DN-01 | Partial | literal_target_only literal_dname_record reject_compressed_suffix | Short target inputs. Encoder behavior is tested separately. |
 | DN-02 | Partial | strict_label_substitution binary_suffix_is_not_an_owner | Short names and a binary label boundary. |
 | DN-03 | Partial | dname_requires_authority | After selection and substitution, one-byte target labels and supplied effective TTL. |
-| DN-04 | Open | - | Following the rewritten question and end-to-end overflow handling. |
-| DN-05 | Open | - | Restoring a hidden prefix during recursive traversal. |
+| DN-04 | Partial | restore_before_redirect restored_length_boundary | Synthesis versus follow and 254–257 byte reconstructed lengths. Excludes recursive calls. |
+| DN-05 | Partial | restore_before_redirect restored_length_boundary | One hidden label and a one-label probe, including overflow. |
 
 ## [Resolution](recursive-resolution.md) and [minimisation](qname-minimisation.md)
 
@@ -62,8 +62,8 @@ Unlinked harnesses can check additional implementation invariants.
 | RES-06 | Direct | question_type_partition | All 16-bit types at the admissibility predicate. |
 | QM-01 | Partial | binary_labels_are_indivisible first_eligible_suffix | Suffix selection and route ordering. Excludes the route map. |
 | QM-02 | Partial | progress_and_bounds ten_round_limit budget_is_monotone | Count schedule and single charge. Fallback paths remain open. |
-| QM-03 | Open | - | Intermediate answer handling and fallback. |
-| QM-04 | Open | - | Probe replay, expiry and isolation from shared answers. |
+| QM-03 | Partial | probe_progress_and_alias_policy | Probe action after classification. Parent fallback is tested. |
+| QM-04 | Partial | replay_only_same_authority | Admission and replay under a one-label authority. Excludes transaction map keying and shared cache separation. |
 
 ## [Cache](dns-cache.md) and [local answers](special-use-names.md)
 

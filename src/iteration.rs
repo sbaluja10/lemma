@@ -1,5 +1,5 @@
 //! Decisions shared by client lookups and nameserver dependencies.
-use crate::Status;
+use crate::{Name, Status};
 use std::time::Duration;
 
 const MAX_DEPTH: usize = 16;
@@ -79,4 +79,94 @@ pub(crate) fn try_ipv6(ty: u16, result: Result<Status, ResolveError>) -> bool {
             result,
             Ok(Status::NxDomain) | Err(ResolveError::AliasedNameserver)
         )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    Client,
+    Nameserver,
+}
+
+/// A classified response still refers to the question sent on the wire.
+/// The resolver supplies owned answers, delegations and monotonic expiries.
+#[derive(Clone)]
+pub(crate) enum Step<A, D, T> {
+    Done(A),
+    Alias(Box<Name>, T),
+    Dname(Box<Name>, T),
+    TooLong,
+    Delegate(D),
+}
+
+/// An action for the original caller after applying probe and alias rules.
+pub(crate) enum Next<A, D, T> {
+    Advance(usize),
+    Return(A),
+    Follow(Box<Name>, T),
+    Synthesize(Box<Name>, T),
+    Delegate(D),
+}
+
+impl<A, D, T> Step<A, D, T> {
+    pub(crate) fn next(
+        self,
+        name: &Name,
+        ty: u16,
+        purpose: Purpose,
+        probe: Option<&(Name, usize)>,
+    ) -> Result<Next<A, D, T>, ResolveError> {
+        // RFC 9156 §3. A probe's CNAME or NXDOMAIN says nothing about
+        // the original question. DNAME instead redirects a whole subtree.
+        if let Some((_, seen)) = probe {
+            if matches!(self, Self::Done(_) | Self::Alias(..)) {
+                return Ok(Next::Advance(*seen));
+            }
+        }
+        if purpose == Purpose::Nameserver && matches!(self, Self::Alias(..) | Self::Dname(..)) {
+            return Err(ResolveError::AliasedNameserver);
+        }
+        match self {
+            Self::Done(answer) => Ok(Next::Return(answer)),
+            Self::Delegate(child) => Ok(Next::Delegate(child)),
+            Self::TooLong => Err(ResolveError::NameTooLong),
+            Self::Alias(target, expires) => Ok(Next::Follow(target, expires)),
+            Self::Dname(mut target, expires) => {
+                if let Some((suffix, _)) = probe {
+                    *target = name
+                        .substitute(suffix, &target)
+                        .map_err(|_| ResolveError::NameTooLong)?
+                        .ok_or(ResolveError::NoNameserver)?;
+                }
+                if ty == 5 {
+                    Ok(Next::Synthesize(target, expires))
+                } else {
+                    Ok(Next::Follow(target, expires))
+                }
+            }
+        }
+    }
+}
+
+/// One transaction's replay record. The enclosing map supplies the
+/// question and destination key. Identical questions at different cuts
+/// cannot share a result.
+pub(crate) struct ProbeResult<S> {
+    zone: Name,
+    step: S,
+}
+
+impl<S: Clone> ProbeResult<S> {
+    pub(crate) fn save(probe: bool, zone: &Name, step: Option<&S>) -> Option<Box<Self>> {
+        if !probe {
+            return None;
+        }
+        Some(Box::new(Self {
+            zone: zone.clone(),
+            step: step?.clone(),
+        }))
+    }
+
+    pub(crate) fn replay(&self, zone: &Name) -> Option<S> {
+        (self.zone == *zone).then(|| self.step.clone())
+    }
 }

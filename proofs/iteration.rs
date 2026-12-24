@@ -110,3 +110,112 @@ fn full_dependency_path() {
     );
     assert_eq!(result.is_ok(), matches == 0 && len < 16);
 }
+
+use iteration::{Next, ProbeResult, Purpose};
+type Step = iteration::Step<u32, u32, u64>;
+
+#[kani::proof]
+#[kani::unwind(2)]
+fn probe_progress_and_alias_policy() {
+    let ns: bool = kani::any();
+    let purpose = if ns {
+        Purpose::Nameserver
+    } else {
+        Purpose::Client
+    };
+    let short: bool = kani::any();
+    let seen: usize = kani::any();
+    let probe = short.then_some((Name::ROOT, seen));
+    let ty: u16 = kani::any();
+    let data: u32 = kani::any();
+    let expires: u64 = kani::any();
+    let apply = |step: Step| step.next(&Name::ROOT, ty, purpose, probe.as_ref());
+    let answer = apply(Step::Done(data));
+    let alias = apply(Step::Alias(Box::new(Name::ROOT), expires));
+    if short {
+        assert!(matches!(answer, Ok(Next::Advance(n)) if n == seen));
+        assert!(matches!(alias, Ok(Next::Advance(n)) if n == seen));
+    } else {
+        assert!(matches!(answer, Ok(Next::Return(n)) if n == data));
+        if ns {
+            assert!(matches!(alias, Err(ResolveError::AliasedNameserver)));
+        } else {
+            assert!(matches!(alias, Ok(Next::Follow(_, when)) if when == expires));
+        }
+    }
+    assert!(matches!(apply(Step::Delegate(data)), Ok(Next::Delegate(n)) if n == data));
+    assert!(matches!(
+        apply(Step::TooLong),
+        Err(ResolveError::NameTooLong)
+    ));
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn restore_before_redirect() {
+    let [prefix, suffix, target]: [u8; 3] = kani::any();
+    let full = Name::from_labels([&[prefix][..], &[suffix][..]]).unwrap();
+    let probe = Name::from_labels([&[suffix][..]]).unwrap();
+    let new = Name::from_labels([&[target][..]]).unwrap();
+    let expires: u64 = kani::any();
+    let ty: u16 = kani::any();
+    let ns: bool = kani::any();
+    let purpose = if ns {
+        Purpose::Nameserver
+    } else {
+        Purpose::Client
+    };
+    let step = Step::Dname(Box::new(new), expires);
+    let next = step.next(&full, ty, purpose, Some(&(probe, 1)));
+    if ns {
+        assert!(matches!(next, Err(ResolveError::AliasedNameserver)));
+        return;
+    }
+    let (name, when) = match next {
+        Ok(Next::Synthesize(n, t)) if ty == 5 => (n, t),
+        Ok(Next::Follow(n, t)) if ty != 5 => (n, t),
+        _ => unreachable!(),
+    };
+    assert_eq!(when, expires);
+    assert!(matches!(name.as_wire(), [1, a, 1, b, 0] if *a == prefix && *b == target));
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn replay_only_same_authority() {
+    let [a, b]: [u8; 2] = kani::any();
+    let saved = Name::from_labels([&[a][..]]).unwrap();
+    let now = Name::from_labels([&[b][..]]).unwrap();
+    let probe: bool = kani::any();
+    let expiry: Option<u64> = kani::any();
+    let record = ProbeResult::save(probe, &saved, expiry.as_ref());
+    assert_eq!(record.is_some(), probe && expiry.is_some());
+    let replay = record.and_then(|p| p.replay(&now));
+    let same = a.to_ascii_uppercase() == b.to_ascii_uppercase();
+    assert_eq!(replay, if probe && same { expiry } else { None });
+}
+
+// The probe has a valid 252–255 byte replacement. Reinserting the two
+// hidden wire octets can put the final result over the DNS name limit.
+#[kani::proof]
+#[kani::unwind(5)]
+fn restored_length_boundary() {
+    let n: usize = kani::any();
+    kani::assume((58..=61).contains(&n));
+    let octets = [b'y'; 63];
+    let target = Name::from_labels([&octets[..], &octets[..], &octets[..], &octets[..n]]).unwrap();
+    let full = Name::from_labels([b"a".as_slice(), b"x".as_slice()]).unwrap();
+    let suffix = Name::from_labels([b"x".as_slice()]).unwrap();
+    let next =
+        Step::Dname(Box::new(target), 10).next(&full, 1, Purpose::Client, Some(&(suffix, 1)));
+    if n > 59 {
+        assert!(matches!(next, Err(ResolveError::NameTooLong)));
+    } else {
+        let Ok(Next::Follow(target, 10)) = next else {
+            unreachable!()
+        };
+        assert_eq!(target.as_wire().len(), 196 + n);
+        assert_eq!(target.as_wire()[194], n as u8);
+        assert_eq!(target.as_wire()[195 + n], 0);
+    }
+}

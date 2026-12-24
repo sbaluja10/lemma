@@ -34,6 +34,15 @@ with an absent or matching CNAME. Compare letters without case and preserve
 the substituted spelling. For overflow, accept only authoritative NOERROR
 or YXDOMAIN with no CNAME. Selecting the DNAME owner is outside this proof.
 
+The [iteration proofs](../proofs/iteration.rs) check DN-04 and DN-05
+after a probe. For arbitrary one-byte prefix, suffix and replacement
+labels, every type and expiry, a client gets a synthesized CNAME for
+type 5 and follows the target for other types. A nameserver lookup
+rejects this redirect. A second fixture restores a two-byte wire prefix
+to targets of 252–255 bytes. Exactly the results over 255 bytes return
+`NameTooLong`. Overlong rewrites cannot publish a new route hint.
+These checks begin with a classified step and stop before any next query.
+
 [Integration tests](../tests/recursive.rs) exercise literal output,
 a matching or inconsistent supplied CNAME, zero TTL, direct owner
 queries, overflow and a rewrite discovered during minimisation. They do
