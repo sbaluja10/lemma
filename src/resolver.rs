@@ -3,7 +3,7 @@ use crate::routes::Routes;
 use crate::{
     answer::own,
     cache::Cache,
-    parse_message, policy,
+    edns, policy,
     response::{classify, Decision},
     roots,
     special::{self, Local},
@@ -279,9 +279,12 @@ impl<T: Exchange> Resolver<T> {
             let deadline = now + self.config.attempt_timeout.min(work.deadline - now);
             let address = SocketAddr::new(server, self.config.port);
             let step = match self.transport.exchange(address, name, qtype, deadline) {
-                Ok(packet) => parse_message(&packet)
-                    .ok()
-                    .and_then(|message| self.interpret(&message, name, qtype, &cut.zone)),
+                Ok(packet) => edns::parse(&packet).ok().and_then(|(message, metadata)| {
+                    if metadata.code(message.header().flags.response_code) > 15 {
+                        return None;
+                    }
+                    self.interpret(&message, name, qtype, &cut.zone)
+                }),
                 Err(e) => {
                     if e.kind() == std::io::ErrorKind::TimedOut {
                         last = ResolveError::Timeout;

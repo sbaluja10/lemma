@@ -4,6 +4,10 @@
 the complete DNS wire message, without a TCP length prefix. The caller handles
 server selection, retries after failure, and interpretation of the records.
 
+[EDNS(0)](edns.md) is available through `EdnsTransport`. Its OPT and
+legacy retry rules extend the classic exchange contract below. The
+classic transport rejects unsolicited OPT on complete replies.
+
 ## Exchange contract
 
 | ID | Requirement | Basis |

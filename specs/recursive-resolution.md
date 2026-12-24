@@ -66,7 +66,8 @@ The resolver tries a cached route before the roots, falls back to remaining
 parent candidates, and keeps AAAA discovery available if IPv4 fails. Within
 one resolution a destination is tried once per name and type. The shared
 budget can still run out before all alternatives are reached. The library
-does not implement DNSSEC, EDNS, DNAME synthesis or zone transfers.
+supports optional [EDNS(0)](edns.md). DNSSEC validation, DNAME synthesis
+and zone transfers remain outside its scope.
 Running a public recursive service requires additional protections.
 
 ## Verification evidence

@@ -1,10 +1,11 @@
 //! cargo run --release --example resolve -- example.org A
-use lemma::{Name, Resolver, Value};
+use lemma::{transport::EdnsTransport, Config, Name, Resolver, Value};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    let edns = args.next_if(|arg| arg == "--edns").is_some();
     let host = args
         .next()
-        .ok_or("usage: resolve NAME [A|AAAA|NS|CNAME|PTR|MX|SOA|TXT|TYPE_NUMBER]")?;
+        .ok_or("usage: resolve [--edns] NAME [A|AAAA|NS|CNAME|PTR|MX|SOA|TXT|DS|TYPE_NUMBER]")?;
     let name = Name::from_ascii(&host)?;
     let qtype = match args
         .next()
@@ -20,10 +21,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "MX" => 15,
         "SOA" => 6,
         "TXT" => 16,
+        "DS" => 43,
         n => n.parse()?,
     };
-    let resolver = Resolver::default();
-    let result = resolver.resolve(&name, qtype)?;
+    let result = if edns {
+        Resolver::new(Config::default(), EdnsTransport).resolve(&name, qtype)?
+    } else {
+        Resolver::default().resolve(&name, qtype)?
+    };
     println!(
         "{} {:?} ({}s remaining)",
         absolute(&result.canonical_name),

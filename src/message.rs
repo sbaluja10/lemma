@@ -337,6 +337,15 @@ impl<'a> Message<'a> {
 }
 
 pub fn parse_message(packet: &[u8]) -> Result<Message<'_>, MessageError> {
+    parse_with_records(packet, |_, _| Ok(()))
+}
+
+// Keep the general codec lossless. A transport can inspect pseudo-records
+// while validating the packet, without replaying each section.
+pub(crate) fn parse_with_records<'a>(
+    packet: &'a [u8],
+    mut observe: impl FnMut(bool, Record<'a>) -> Result<(), MessageError>,
+) -> Result<Message<'a>, MessageError> {
     let header = parse_header(packet).map_err(MessageError::Header)?;
     check_questions(header)?;
     let mut cursor = Cursor {
@@ -347,17 +356,17 @@ pub fn parse_message(packet: &[u8]) -> Result<Message<'_>, MessageError> {
     for _ in 0..header.questions {
         cursor.question(&mut marks)?;
     }
-    let mut section = |count: u16| -> Result<usize, MessageError> {
+    let mut section = |count: u16, additional: bool| -> Result<usize, MessageError> {
         let start = cursor.pos;
         for _ in 0..count {
-            cursor.record(&mut marks)?;
+            observe(additional, cursor.record(&mut marks)?)?;
         }
         Ok(start)
     };
     let starts = [
-        section(header.answers)?,
-        section(header.authorities)?,
-        section(header.additionals)?,
+        section(header.answers, false)?,
+        section(header.authorities, false)?,
+        section(header.additionals, true)?,
     ];
     if cursor.pos != packet.len() {
         return Err(MessageError::TrailingBytes);

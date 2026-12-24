@@ -1,0 +1,87 @@
+//! EDNS(0) transaction metadata, RFC 6891 §§6–7.
+use crate::{message, Message, MessageError, Name, Rdata, Record};
+
+pub(crate) const PAYLOAD: u16 = 1232;
+const OPT: u16 = 41;
+
+pub(crate) fn request() -> Record<'static> {
+    Record {
+        owner: (&Name::ROOT).into(),
+        class: PAYLOAD,
+        ttl: 0,
+        data: Rdata::Unknown {
+            kind: OPT,
+            bytes: &[],
+        },
+    }
+}
+
+/// Every option consists of a two-byte code, two-byte length, and payload.
+/// The base transport requests no options and ignores unknown option data.
+pub(crate) fn valid_options(mut bytes: &[u8]) -> bool {
+    while !bytes.is_empty() {
+        let [_, _, high, low, rest @ ..] = bytes else {
+            return false;
+        };
+        let len = usize::from(u16::from_be_bytes([*high, *low]));
+        let Some(next) = rest.get(len..) else {
+            return false;
+        };
+        bytes = next;
+    }
+    true
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reply {
+    Accept,
+    RetryPlain,
+    Reject,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Metadata {
+    extended: Option<u8>,
+}
+
+impl Metadata {
+    pub(crate) fn present(self) -> bool {
+        self.extended.is_some()
+    }
+
+    pub(crate) fn code(self, base: crate::BaseRcode) -> u16 {
+        (u16::from(self.extended.unwrap_or(0)) << 4) | u16::from(base.value())
+    }
+
+    pub(crate) fn reply(self, requested: bool, base: crate::BaseRcode) -> Reply {
+        match (requested, self.present(), base.value()) {
+            (false, true, _) => Reply::Reject,
+            (true, false, 1) => Reply::RetryPlain,
+            _ => Reply::Accept,
+        }
+    }
+
+    pub(crate) fn observe(&mut self, additional: bool, rr: Record<'_>) -> Result<(), MessageError> {
+        let Rdata::Unknown { kind: OPT, bytes } = rr.data else {
+            return Ok(());
+        };
+        if !additional
+            || self.present()
+            || rr.owner.labels().next().is_some()
+            || !valid_options(bytes)
+        {
+            return Err(MessageError::InvalidData);
+        }
+        // The response version advertises the responder's highest supported
+        // version. Its wire format is limited to our request version (§6.1.3).
+        self.extended = Some((rr.ttl >> 24) as u8);
+        Ok(())
+    }
+}
+
+pub(crate) fn parse(packet: &[u8]) -> Result<(Message<'_>, Metadata), MessageError> {
+    let mut metadata = Metadata::default();
+    let message =
+        message::parse_with_records(packet, |additional, rr| metadata.observe(additional, rr))?;
+    Ok((message, metadata))
+}

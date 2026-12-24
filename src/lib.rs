@@ -1,4 +1,6 @@
 mod base_rcode;
+#[cfg(not(kani))]
+mod edns;
 mod flags;
 mod message;
 mod name;

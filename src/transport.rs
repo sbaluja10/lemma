@@ -1,7 +1,5 @@
 //! Blocking, single-server DNS exchanges.
-use crate::{
-    parse_header, parse_message, write_message, Header, Name, Question, HEADER_LEN, MAX_NAME_LEN,
-};
+use crate::{parse_header, write_message, Header, Name, Question, HEADER_LEN, MAX_NAME_LEN};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
@@ -19,6 +17,11 @@ pub trait Exchange: Send + Sync {
 
 #[derive(Default)]
 pub struct DnsTransport;
+
+/// Advertise an EDNS(0) UDP payload of 1232 bytes with no DNSSEC or options.
+/// Retry once without OPT on a matching legacy FORMERR under the same deadline.
+#[derive(Default)]
+pub struct EdnsTransport;
 
 const IN: u16 = 1;
 
@@ -131,70 +134,111 @@ impl Exchange for DnsTransport {
         qtype: u16,
         deadline: Instant,
     ) -> io::Result<Vec<u8>> {
-        let local = if server.is_ipv4() {
-            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-        } else {
-            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
-        };
-        let (socket, id) = bind_query(local, deadline, || {
-            getrandom::u32().map_err(|e| io::Error::other(e.to_string()))
-        })?;
-        let question = Question {
-            name: name.into(),
-            qtype,
-            qclass: IN,
-        };
-        // Reserve the TCP length prefix so fallback needs no new query buffer.
-        let mut frame = [0; 2 + HEADER_LEN + MAX_NAME_LEN + 4];
-        let len = write_message(
-            &mut frame[2..],
-            Header::query(id),
-            &[question],
-            &[],
-            &[],
-            &[],
-        )
-        .map_err(|e| io::Error::new(ErrorKind::InvalidInput, e))?;
-        socket.connect(server)?;
-        let sent = timed(deadline, |left| {
-            socket.set_write_timeout(Some(left))?;
-            socket.send(&frame[2..2 + len])
-        })?;
-        if sent != len {
-            return Err(ErrorKind::WriteZero.into());
-        }
+        attempt(server, name, qtype, deadline, false).map(|(packet, _)| packet)
+    }
+}
 
-        // Avoid accepting a locally truncated datagram as a complete packet.
-        let mut buf = [0; u16::MAX as usize];
-        loop {
-            let n = timed(deadline, |left| {
-                socket.set_read_timeout(Some(left))?;
-                socket.recv(&mut buf)
-            })?;
-            let packet = &buf[..n];
-            match udp_action(packet, id, name, qtype) {
-                UdpAction::Ignore => continue,
-                UdpAction::Validate => {}
-                UdpAction::RetryTcp => {
-                    frame[..2].copy_from_slice(&(len as u16).to_be_bytes());
-                    let reply = tcp(server, &frame[..2 + len], deadline)?;
-                    if !matches_question(&reply, id, name, qtype)
-                        .is_some_and(|h| !h.flags.truncated)
-                    {
-                        return Err(io::Error::new(
-                            ErrorKind::InvalidData,
-                            "unmatched or truncated TCP response",
-                        ));
-                    }
-                    parse_message(&reply).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
-                    remaining(deadline)?;
-                    return Ok(reply);
+#[cfg(not(kani))]
+impl Exchange for EdnsTransport {
+    fn exchange(
+        &self,
+        server: SocketAddr,
+        name: &Name,
+        qtype: u16,
+        deadline: Instant,
+    ) -> io::Result<Vec<u8>> {
+        let (packet, legacy) = attempt(server, name, qtype, deadline, true)?;
+        if legacy {
+            DnsTransport.exchange(server, name, qtype, deadline)
+        } else {
+            Ok(packet)
+        }
+    }
+}
+
+#[cfg(not(kani))]
+fn attempt(
+    server: SocketAddr,
+    name: &Name,
+    qtype: u16,
+    deadline: Instant,
+    use_edns: bool,
+) -> io::Result<(Vec<u8>, bool)> {
+    use crate::edns;
+    let local = if server.is_ipv4() {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+    };
+    let (socket, id) = bind_query(local, deadline, || {
+        getrandom::u32().map_err(|e| io::Error::other(e.to_string()))
+    })?;
+    let question = Question {
+        name: name.into(),
+        qtype,
+        qclass: IN,
+    };
+    // Reserve the TCP length prefix so fallback needs no new query buffer.
+    let mut frame = [0; 2 + HEADER_LEN + MAX_NAME_LEN + 4 + 11];
+    let opt = use_edns.then(edns::request);
+    let len = write_message(
+        &mut frame[2..],
+        Header::query(id),
+        &[question],
+        &[],
+        &[],
+        opt.as_slice(),
+    )
+    .map_err(|e| io::Error::new(ErrorKind::InvalidInput, e))?;
+    socket.connect(server)?;
+    let sent = timed(deadline, |left| {
+        socket.set_write_timeout(Some(left))?;
+        socket.send(&frame[2..2 + len])
+    })?;
+    if sent != len {
+        return Err(ErrorKind::WriteZero.into());
+    }
+
+    let validate = |bytes: &[u8]| -> io::Result<bool> {
+        let (message, metadata) =
+            edns::parse(bytes).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
+        match metadata.reply(use_edns, message.header().flags.response_code) {
+            edns::Reply::Reject => Err(io::Error::new(ErrorKind::InvalidData, "unsolicited OPT")),
+            edns::Reply::RetryPlain => Ok(true),
+            edns::Reply::Accept => Ok(false),
+        }
+    };
+    // Avoid accepting a locally truncated datagram as a complete packet.
+    let mut buf = [0; u16::MAX as usize];
+    loop {
+        let n = timed(deadline, |left| {
+            socket.set_read_timeout(Some(left))?;
+            socket.recv(&mut buf)
+        })?;
+        let packet = &buf[..n];
+        match udp_action(packet, id, name, qtype) {
+            UdpAction::Ignore => continue,
+            UdpAction::Validate => {}
+            UdpAction::RetryTcp => {
+                frame[..2].copy_from_slice(&(len as u16).to_be_bytes());
+                let reply = tcp(server, &frame[..2 + len], deadline)?;
+                if !matches_question(&reply, id, name, qtype).is_some_and(|h| !h.flags.truncated) {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "unmatched or truncated TCP response",
+                    ));
                 }
-            }
-            if parse_message(packet).is_ok() {
+                let legacy = validate(&reply)?;
                 remaining(deadline)?;
-                return Ok(packet.to_vec());
+                return Ok((reply, legacy));
             }
+        }
+        if use_edns && packet.len() > usize::from(edns::PAYLOAD) {
+            continue;
+        }
+        if let Ok(legacy) = validate(packet) {
+            remaining(deadline)?;
+            return Ok((packet.to_vec(), legacy));
         }
     }
 }
