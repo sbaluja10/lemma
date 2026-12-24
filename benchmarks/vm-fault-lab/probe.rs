@@ -120,6 +120,39 @@ fn check(label: &str, phase: &str, probe: fn() -> io::Result<String>) {
     }
 }
 
+fn measure(blind: bool, label: &str, probe: fn() -> io::Result<String>) {
+    if blind {
+        observe()
+    } else {
+        check(label, "fault", probe)
+    }
+}
+
+// Every case gets the same three independent probes. Do not pass
+// injection metadata, timestamps or case order into the classifier.
+fn observe() {
+    fn outcome(result: io::Result<String>) -> String {
+        match result {
+            Ok(_) => "Ok".into(),
+            Err(e) => format!("{:?}", e.kind()),
+        }
+    }
+    let start = Instant::now();
+    let (d, t, u) = thread::scope(|scope| {
+        let d = scope.spawn(dns);
+        let t = scope.spawn(tcp);
+        let u = udp();
+        (d.join().unwrap(), t.join().unwrap(), u)
+    });
+    println!(
+        "SAMPLE {} {} {} {}",
+        outcome(d),
+        outcome(t),
+        outcome(u),
+        start.elapsed().as_micros()
+    );
+}
+
 fn trial() {
     assert!(std::fs::read_to_string("/proc/cmdline")
         .unwrap()
@@ -134,60 +167,102 @@ fn trial() {
         );
         thread::sleep(Duration::from_millis(50));
     }
-    check("dns", "before", dns);
-    command("iptables -A OUTPUT -p udp --dport 53 -j DROP");
-    check("dns", "fault", dns);
-    tcp().unwrap();
-    command("iptables -D OUTPUT -p udp --dport 53 -j DROP");
-    check("dns", "after", dns);
-
-    check("ports", "before", tcp);
-    let range = "/proc/sys/net/ipv4/ip_local_port_range";
-    let old = std::fs::read_to_string(range).unwrap();
-    std::fs::write(range, "22000 22007").unwrap();
-    let held: Vec<_> = (0..8)
-        .map(|i| TcpListener::bind(("0.0.0.0", 22000 + i)).unwrap())
-        .collect();
-    check("ports", "fault", tcp);
-    drop(held);
-    std::fs::write(range, old).unwrap();
-    check("ports", "after", tcp);
-
-    check("snat", "before", udp);
-    let rule = "POSTROUTING -p udp --dport 8001 -j SNAT --to-source 10.0.0.3:42000-42003";
-    command(&format!("iptables -t nat -A {rule}"));
-    let mut held = Vec::new();
-    let mut mappings = std::collections::HashSet::new();
-    for _ in 0..4 {
-        let s = socket();
-        let peer = echo(&s).unwrap();
-        println!("MAPPING {peer}");
-        let a: std::net::SocketAddr = peer.parse().unwrap();
-        assert_eq!(a.ip().to_string(), "10.0.0.3");
-        assert!((42000..=42003).contains(&a.port()) && mappings.insert(peer));
-        held.push(s);
+    let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap();
+    let order = cmdline
+        .split_whitespace()
+        .find_map(|s| s.strip_prefix("order="))
+        .unwrap_or("");
+    let blind = !order.is_empty();
+    let cases = if blind { order } else { "01234" };
+    assert!(cases.len() <= 60);
+    for (index, case) in cases.bytes().enumerate() {
+        let index = index as u16;
+        match case - b'0' {
+            0 => {
+                check("dns", "before", dns);
+                command("iptables -A OUTPUT -p udp --dport 53 -j DROP");
+                measure(blind, "dns", dns);
+                tcp().unwrap();
+                command("iptables -D OUTPUT -p udp --dport 53 -j DROP");
+                check("dns", "after", dns);
+            }
+            1 => {
+                check("ports", "before", tcp);
+                let range = "/proc/sys/net/ipv4/ip_local_port_range";
+                let old = std::fs::read_to_string(range).unwrap();
+                std::fs::write(range, "22000 22007").unwrap();
+                let held: Vec<_> = (0..8)
+                    .map(|i| TcpListener::bind(("0.0.0.0", 22000 + i)).unwrap())
+                    .collect();
+                measure(blind, "ports", tcp);
+                drop(held);
+                std::fs::write(range, old).unwrap();
+                check("ports", "after", tcp);
+            }
+            2 => {
+                check("snat", "before", udp);
+                // Allocate a fresh pool for each case. Old conntrack entries survive rule deletion.
+                let low = 42000 + index * 4;
+                let high = low + 3;
+                let rule = format!(
+                    "POSTROUTING -p udp --dport 8001 -j SNAT --to-source 10.0.0.3:{low}-{high}"
+                );
+                command(&format!("iptables -t nat -A {rule}"));
+                let mut held = Vec::new();
+                let mut mappings = std::collections::HashSet::new();
+                for _ in 0..4 {
+                    let s = socket();
+                    let peer = echo(&s).unwrap();
+                    println!("MAPPING {peer}");
+                    let a: std::net::SocketAddr = peer.parse().unwrap();
+                    assert_eq!(a.ip().to_string(), "10.0.0.3");
+                    assert!((low..=high).contains(&a.port()) && mappings.insert(peer));
+                    held.push(s);
+                }
+                measure(blind, "snat", udp);
+                echo(&held[0]).unwrap();
+                command(&format!("iptables -t nat -D {rule}"));
+                check("snat", "after", udp);
+            }
+            3 => {
+                check("loss", "before", udp);
+                command("/sbin/tc qdisc add dev eth0 root netem loss 100%");
+                measure(blind, "loss", udp);
+                command("/sbin/tc -s qdisc show dev eth0");
+                command("/sbin/tc qdisc del dev eth0 root");
+                check("loss", "after", udp);
+            }
+            4 => {
+                let rule = "OUTPUT -p tcp --dport 8000";
+                command(&format!("iptables -A {rule} -j ACCEPT"));
+                check("policy", "before", tcp);
+                command(&format!("iptables -I {rule} -j DROP"));
+                measure(blind, "policy", tcp);
+                udp().unwrap();
+                command("iptables -nvL OUTPUT");
+                command(&format!("iptables -D {rule} -j DROP"));
+                check("policy", "after", tcp);
+                command(&format!("iptables -D {rule} -j ACCEPT"));
+            }
+            5 => observe(),
+            6 => {
+                check("loss", "before", udp);
+                command("/sbin/tc qdisc add dev eth0 root netem loss 30%");
+                observe();
+                command("/sbin/tc -s qdisc show dev eth0");
+                command("/sbin/tc qdisc del dev eth0 root");
+                check("loss", "after", udp);
+            }
+            7 => {
+                check("policy", "before", udp);
+                command("iptables -A OUTPUT -p udp --dport 8001 -j DROP");
+                observe();
+                command("iptables -D OUTPUT -p udp --dport 8001 -j DROP");
+                check("policy", "after", udp);
+            }
+            _ => panic!("unknown injection"),
+        }
     }
-    check("snat", "fault", udp);
-    echo(&held[0]).unwrap();
-    command(&format!("iptables -t nat -D {rule}"));
-    check("snat", "after", udp);
-
-    check("loss", "before", udp);
-    command("/sbin/tc qdisc add dev eth0 root netem loss 100%");
-    check("loss", "fault", udp);
-    command("/sbin/tc -s qdisc show dev eth0");
-    command("/sbin/tc qdisc del dev eth0 root");
-    check("loss", "after", udp);
-
-    let rule = "OUTPUT -p tcp --dport 8000";
-    command(&format!("iptables -A {rule} -j ACCEPT"));
-    check("policy", "before", tcp);
-    command(&format!("iptables -I {rule} -j DROP"));
-    check("policy", "fault", tcp);
-    udp().unwrap();
-    command("iptables -nvL OUTPUT");
-    command(&format!("iptables -D {rule} -j DROP"));
-    check("policy", "after", tcp);
     println!("LAB_COMPLETE");
     loop {
         thread::park()
