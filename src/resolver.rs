@@ -113,8 +113,7 @@ struct Delegation {
     servers: Vec<IpAddr>,
     external: Vec<(Name, u16)>,
     reachability: policy::Reachability,
-    seen: usize,
-    round: usize,
+    progress: minimise::Progress,
     expires: Option<Instant>,
 }
 
@@ -245,8 +244,7 @@ impl<T: Exchange> Resolver<T> {
             servers: self.config.roots.clone(),
             external: Vec::new(),
             reachability: policy::Reachability::default(),
-            seen: 0,
-            round: 0,
+            progress: minimise::Progress::default(),
             expires: None,
         };
         let start = self.rotation.fetch_add(1, Ordering::Relaxed) % root.servers.len();
@@ -261,8 +259,7 @@ impl<T: Exchange> Resolver<T> {
                 servers: vec![route.server.ok_or(ResolveError::ZoneUnavailable)?],
                 external: Vec::new(),
                 reachability: policy::Reachability::default(),
-                seen: 0,
-                round: 0,
+                progress: minimise::Progress::default(),
                 expires: None,
             }
         } else {
@@ -301,14 +298,11 @@ impl<T: Exchange> Resolver<T> {
                 return Err(last);
             };
             let probe = if self.config.minimise_qname {
-                minimise::probe(name, &cut.zone, cut.seen, cut.round)
+                cut.progress.probe(name, &cut.zone)
             } else {
                 None
             };
-            let (asked, ty) = match &probe {
-                Some((suffix, _)) => (suffix, 1),
-                None => (name, qtype),
-            };
+            let (asked, ty) = minimise::question(name, qtype, probe.as_ref());
             let step = match work.attempts.entry((asked.clone(), ty, server)) {
                 Entry::Occupied(prior) => {
                     cut.reachability.record(false);
@@ -349,8 +343,7 @@ impl<T: Exchange> Resolver<T> {
             }
             match next {
                 Next::Advance(seen) => {
-                    cut.round += 1;
-                    cut.seen = seen;
+                    cut.progress = cut.progress.advance_here(seen);
                     cut.servers.push(server);
                 }
                 Next::Return(answer) => return Ok(answer),
@@ -366,7 +359,7 @@ impl<T: Exchange> Resolver<T> {
                 Next::Follow(target, expires) => return self.follow(&target, qtype, expires, work),
                 Next::Delegate(mut child) => {
                     // A fallback parent keeps its original disclosure level.
-                    child.round = cut.round + usize::from(probe.is_some());
+                    child.progress = cut.progress.delegated(probe.is_some());
                     if !cut.servers.is_empty() || !cut.external.is_empty() {
                         parents.push(cut)
                     }
@@ -469,8 +462,7 @@ impl<T: Exchange> Resolver<T> {
                     servers: next.servers,
                     external: next.external,
                     reachability: next.reachability,
-                    seen: 0,
-                    round: 0,
+                    progress: minimise::Progress::default(),
                     expires: Some(expires(next.ttl)),
                 })))
             }

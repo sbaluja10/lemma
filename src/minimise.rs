@@ -18,16 +18,56 @@ pub(crate) fn advance(total: usize, known: usize, round: usize) -> usize {
     known + step
 }
 
-/// Only strict suffixes are probes. The final query always uses the
-/// caller's name and type, including a DS query to the parent.
-pub(crate) fn probe(name: &Name, zone: &Name, seen: usize, round: usize) -> Option<(Name, usize)> {
-    let total = name.labels().count();
-    let known = seen.max(zone.labels().count());
-    let next = advance(total, known, round);
-    if next == total {
-        return None;
+/// Disclosure belongs to a particular authority. Alternative parents
+/// keep their own state when a child receives a referral.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Progress {
+    pub seen: usize,
+    pub round: usize,
+}
+
+impl Progress {
+    pub(crate) fn next(self, total: usize, zone: usize) -> usize {
+        advance(total, self.seen.max(zone), self.round)
     }
-    let suffix =
-        Name::from_labels(name.labels().skip(total - next)).expect("suffix of a validated name");
-    Some((suffix, next))
+
+    // Called only after a strict suffix probe (rounds 0 through 8).
+    pub(crate) fn advance_here(self, seen: usize) -> Self {
+        Self {
+            seen,
+            round: self.round + 1,
+        }
+    }
+
+    pub(crate) fn delegated(self, probed: bool) -> Self {
+        Self {
+            seen: 0,
+            round: self.round + usize::from(probed),
+        }
+    }
+
+    /// Only strict suffixes are probes. The final query always uses the
+    /// caller's name and type, including a DS query to the parent.
+    pub(crate) fn probe(self, name: &Name, zone: &Name) -> Option<(Name, usize)> {
+        let total = name.labels().count();
+        let next = self.next(total, zone.labels().count());
+        if next == total {
+            return None;
+        }
+        let suffix = Name::from_labels(name.labels().skip(total - next))
+            .expect("suffix of a validated name");
+        Some((suffix, next))
+    }
+}
+
+/// Only an intermediate question hides the requested type.
+pub(crate) fn question<'a>(
+    name: &'a Name,
+    qtype: u16,
+    probe: Option<&'a (Name, usize)>,
+) -> (&'a Name, u16) {
+    match probe {
+        Some((suffix, _)) => (suffix, 1),
+        None => (name, qtype),
+    }
 }

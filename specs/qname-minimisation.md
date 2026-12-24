@@ -34,7 +34,7 @@ depends on returned delegations and cache hits.
 This is a bounded variation of the RFC algorithm. When the next suffix
 is the full name, Lemma immediately sends the original type. A parent
 may therefore see the original question for a child apex. Lemma does
-not issue a separate full-name A probe to hide the type, reuse arbitrary
+not issue a separate full-name A probe to hide the type or reuse arbitrary
 cached intermediate RRsets. [DNAME redirects](dname.md) restore the hidden
 prefix before restarting resolution. Minimisation
 does not authenticate or encrypt queries.
@@ -44,7 +44,13 @@ does not authenticate or encrypt queries.
 [Minimisation harnesses](../proofs/minimise.rs) check that label counts
 advance without overflow, that a ten-step schedule reaches the full
 name for all DNS label counts, and that a binary two-byte label remains
-intact in a three-label fixture. These checks assume valid names.
+intact in a three-label fixture. For all 0–127 label counts, valid
+zone and disclosure depths and rounds 0–9, a separate check verifies
+the exact grouping by quotient bounds. A child resets its zone-local
+count and inherits the advanced round only for a probe. The parent value
+remains unchanged. Selection uses the probe name and type A or the
+original name and type, for every 16-bit type. These proofs assume
+valid names and exclude the resolver's stack of pending alternatives.
 
 [Iteration proofs](../proofs/iteration.rs) check the action after a
 classified answer, CNAME, referral or overflow. A shorter probe can only
