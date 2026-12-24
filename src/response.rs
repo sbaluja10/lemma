@@ -35,6 +35,7 @@ pub(crate) fn classify<'a>(
     let mut lifetime = u32::MAX;
     let mut alias = None;
     let mut redirect = None;
+    let mut ordinary_data = false;
     let mut direct_dname = false;
     for rr in answers {
         if rr.class != 1 {
@@ -77,18 +78,26 @@ pub(crate) fn classify<'a>(
                 alias = Some(own(target));
             }
         }
-        if rr.data.kind() == qtype {
+        // RFC 2181 §10.1 and RFC 4035 §2.5. Even unrequested data
+        // at this owner can contradict a CNAME. Allow DNSSEC companions
+        // SIG, KEY, NXT, RRSIG and NSEC without authenticating them.
+        let kind = rr.data.kind();
+        ordinary_data |= !matches!(kind, 5 | 24 | 25 | 30 | 46 | 47);
+        if kind == qtype {
             records.push(rr.data.retained());
-        } else if rr.data.kind() != 5 {
+        } else if kind != 5 {
             continue;
         }
         lifetime = lifetime.min(policy::ttl(rr.ttl));
     }
-    if direct_dname && alias.is_some() {
+    // An NXDOMAIN following an alias can describe the target, but
+    // ordinary data at the question owner contradicts name-wide absence.
+    if ordinary_data && (alias.is_some() || redirect.is_some() || flags.response_code.value() == 3)
+    {
         return None;
     }
     if let Some(replacement) = redirect {
-        if !flags.authoritative || direct_dname || (qtype != 5 && !records.is_empty()) {
+        if !flags.authoritative || (qtype != 5 && !records.is_empty()) {
             return None;
         }
         return match (replacement, flags.response_code.value()) {

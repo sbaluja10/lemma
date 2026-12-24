@@ -308,6 +308,8 @@ fn unrelated_soa_and_wrong_type() {
         expire: 0,
         minimum: 60,
     };
+    let nx: bool = kani::any();
+    h.flags.response_code = BaseRcode::new(if nx { 3 } else { 0 }).unwrap();
     let unrelated: bool = kani::any();
     let owner = if unrelated { (&other).into() } else { n };
     let authority = Record {
@@ -325,11 +327,47 @@ fn unrelated_soa_and_wrong_type() {
         1,
         &root,
     );
-    assert_eq!(result.is_none(), unrelated);
+    assert_eq!(result.is_none(), unrelated || nx);
     if let Some(decision) = result {
         let Decision::Complete(Status::NoData, records, 60) = decision else {
             unreachable!()
         };
         assert!(records.is_empty());
     }
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn alias_with_unrequested_address() {
+    let root = Name::ROOT;
+    let mut h = response_header();
+    h.answers = 2;
+    let mut q = question(&root);
+    q.qtype = if kani::any() { 5 } else { 1 };
+    let alias = Record {
+        owner: (&root).into(),
+        class: 1,
+        ttl: 60,
+        data: Rdata::Cname((&root).into()),
+    };
+    let other = Record {
+        data: Rdata::Aaaa(&[0; 16]),
+        class: kani::any(),
+        ..alias
+    };
+    // Use concrete record layouts so the solver need not merge variants.
+    let rejected = |a, b| {
+        classify(
+            h,
+            q,
+            std::iter::once(a).chain(std::iter::once(b)),
+            std::iter::empty(),
+            &root,
+            q.qtype,
+            &root,
+        )
+        .is_none()
+    };
+    assert_eq!(rejected(alias, other), other.class == 1);
+    assert_eq!(rejected(other, alias), other.class == 1);
 }

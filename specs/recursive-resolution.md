@@ -21,7 +21,14 @@ The transport owns transaction matching. The resolver owns DNS semantics.
 - RES-03 — Require authoritative IN answers matching the requested name
   and type. For other types, follow a CNAME from the requested owner by
   restarting the search. Discard unrelated answers. Retry another server on
-  unusable responses (RFC 1034 §§3.6.2, 5.3.3).
+  unusable responses (RFC 1034 §§3.6.2, 5.3.3). Reject ordinary IN data
+  at the alias owner, including unrequested types and synthesized aliases.
+  Permit SIG, KEY, NXT, RRSIG and NSEC as companions without validating them
+  ([RFC 2181 §10.1](https://www.rfc-editor.org/rfc/rfc2181#section-10.1),
+  [RFC 4035 §2.5](https://www.rfc-editor.org/rfc/rfc4035#section-2.5)).
+  Ordinary answer data at the exact owner also contradicts NXDOMAIN
+  ([RFC 1035 §4.1.1](https://www.rfc-editor.org/rfc/rfc1035#section-4.1.1)).
+  Retry instead of caching a name-wide denial.
 - RES-04 — Distinguish NXDOMAIN from NODATA. Use a relevant authority SOA
   to bound negative lifetimes by both its TTL and MINIMUM (RFC 2308 §§3–5).
   A missing SOA cannot establish a negative cache lifetime. Treat TTLs
@@ -131,7 +138,10 @@ the production classifier with these section shapes.
   under ASCII folding. Each target has one arbitrary one-byte label. Reject
   conflicts and take the smaller effective TTL for matching targets. A
   zero-lifetime SOA for the alias target cannot override that lifetime.
-- RES-04. For a root A query with only an AAAA answer, an SOA at the
+- RES-03. For A and CNAME questions with a root CNAME and same-owner AAAA,
+  reject exactly the IN conflict across all AAAA classes and both orders.
+- RES-04. For a root A query with only an AAAA answer, reject NXDOMAIN
+  with either SOA owner below. On NOERROR, an SOA at the
   root yields NODATA with the SOA-derived lifetime. An SOA one label below
   the root is rejected. This fixture uses a 90-second TTL and MINIMUM of 60.
 
