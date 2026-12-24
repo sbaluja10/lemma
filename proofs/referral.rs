@@ -96,7 +96,7 @@ fn apex_glue_selection() {
 
 // Every one-octet name is outside the local special-use suffixes.
 #[kani::proof]
-#[kani::unwind(4)]
+#[kani::unwind(2)]
 fn apex_authority_selection() {
     let label: u8 = kani::any();
     let zone = Name::from_labels([[label].as_slice()]).unwrap();
@@ -110,9 +110,9 @@ fn apex_authority_selection() {
     let result = referral::authority(std::iter::once(ns), &zone, ty, &Name::ROOT, true);
     assert_eq!(result.is_some(), ty != 43 && ns.class == 1);
     if let Some(cut) = result {
-        assert_eq!(cut.zone, zone);
+        assert!(matches!(cut.zone.as_wire(), [1, b, 0] if *b == label));
         assert_eq!(cut.targets.len(), 1);
-        assert_eq!(cut.targets[0], zone);
+        assert!(matches!(cut.targets[0].as_wire(), [1, b, 0] if *b == label));
         assert!(cut.complete);
         assert_eq!(cut.ttl, if ns.ttl >> 31 == 0 { ns.ttl } else { 0 });
     }

@@ -18,10 +18,18 @@ pub fn negative_ttl(soa_ttl: u32, minimum: u32) -> u32 {
 pub fn within(name: &Name, zone: &Name) -> bool {
     let mut wire = name.as_wire();
     let suffix = zone.as_wire();
+    if suffix.len() == 1 {
+        return true; // Every validated absolute name is inside the root.
+    }
     while wire.len() > suffix.len() {
         wire = &wire[1 + usize::from(wire[0])..];
     }
-    wire.eq_ignore_ascii_case(suffix)
+    // The first length must match exactly. Both names already have
+    // the root terminator, so only fold the intervening octets.
+    let end = suffix.len() - 1;
+    wire.len() == suffix.len()
+        && wire[0] == suffix[0]
+        && wire[1..end].eq_ignore_ascii_case(&suffix[1..end])
 }
 
 pub fn closer(query: &Name, current: &Name, child: &Name) -> bool {
