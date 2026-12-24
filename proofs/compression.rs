@@ -67,11 +67,53 @@ mod cursor {
     }
 
     #[kani::proof]
+    #[kani::unwind(3)]
+    fn literal_dname_record() {
+        // Type 39 is no longer opaque. Keep the same 0–4 octet domain,
+        // including a following field outside the declared length.
+        let [a, b, c, d]: [u8; 4] = kani::any();
+        let class: u16 = kani::any();
+        let [x, y] = class.to_be_bytes();
+        let len: u8 = kani::any();
+        kani::assume(len <= 4);
+        let packet = [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 39, x, y, 0, 0, 0, 0, 0, len, a, b, c, d,
+        ];
+        let mut cursor = Cursor {
+            packet: &packet,
+            pos: 12,
+        };
+        let mut marks = Some(&mut [0u64; 256]);
+        let result = cursor.record(&mut marks);
+        let valid = (len == 1 && a == 0)
+            || (len == 3 && a == 1 && c == 0)
+            || (len == 4 && a == 2 && d == 0);
+        assert_eq!(result.is_ok(), valid);
+        if let Ok(rr) = result {
+            assert_eq!(cursor.pos, 23 + usize::from(len));
+            assert_eq!(rr.class, class);
+            let Rdata::Dname(name) = rr.data else {
+                unreachable!()
+            };
+            let mut labels = name.labels();
+            if a != 0 {
+                let label = labels.next().unwrap();
+                assert_eq!(label.len(), usize::from(a));
+                assert_eq!(label[0], b);
+                if a == 2 {
+                    assert_eq!(label[1], c);
+                }
+            }
+            assert!(labels.next().is_none());
+        }
+    }
+
+    #[kani::proof]
     #[kani::unwind(2)]
     fn opaque_record_is_not_interpreted_as_a_name() {
         let [a, b, c, d]: [u8; 4] = kani::any();
         let kind: u16 = kani::any();
-        kani::assume(kind >= 29);
+        kani::assume(kind >= 29 && kind != 39);
         let [hi, lo] = kind.to_be_bytes();
         let class: u16 = kani::any();
         let [x, y] = class.to_be_bytes();
