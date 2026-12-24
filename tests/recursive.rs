@@ -1892,3 +1892,47 @@ fn upstream_timeout_at_total_deadline_suppresses_immediate_requery() {
     );
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
+
+#[test]
+fn first_attempt_backoff() {
+    struct Silent(Arc<Mutex<Vec<Instant>>>);
+    impl Exchange for Silent {
+        fn exchange(
+            &self,
+            _: SocketAddr,
+            _: &Name,
+            _: u16,
+            deadline: Instant,
+        ) -> io::Result<Vec<u8>> {
+            self.0.lock().unwrap().push(deadline);
+            Err(io::ErrorKind::TimedOut.into())
+        }
+    }
+    for (roots, budget, cap, expected) in [
+        (vec![ROOT, OTHER], 2, 900, vec![300, 900]),
+        (vec![ROOT, ROOT], 2, 900, vec![900]),
+        (vec![ROOT], 2, 900, vec![900]),
+        (vec![ROOT, OTHER], 1, 900, vec![900]),
+        (vec![ROOT, OTHER], 2, 120, vec![120, 120]),
+    ] {
+        let deadlines = Arc::new(Mutex::new(Vec::new()));
+        let config = Config {
+            roots: roots.into_iter().map(IpAddr::from).collect(),
+            max_exchanges: budget,
+            attempt_timeout: Duration::from_millis(cap),
+            ..Config::default()
+        };
+        let resolver = Resolver::new(config, Silent(deadlines.clone()));
+        let start = Instant::now();
+        assert!(resolver
+            .resolve(&Name::from_ascii("example.org").unwrap(), 1)
+            .is_err());
+        let end = Instant::now();
+        let observed = deadlines.lock().unwrap();
+        assert_eq!(observed.len(), expected.len());
+        for (&deadline, ms) in observed.iter().zip(expected) {
+            let window = Duration::from_millis(ms);
+            assert!((start + window..=end + window).contains(&deadline));
+        }
+    }
+}

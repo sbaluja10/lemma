@@ -208,3 +208,17 @@ pub(crate) fn claim<'a, K: Eq, V>(
         Some(_) => overflow(key),
     }
 }
+
+/// Give a queued alternative a chance before spending the full timeout.
+pub(crate) fn attempt_limit(
+    maximum: Duration,
+    attempted: bool,
+    alternative: bool,
+    remaining: u16,
+) -> Duration {
+    if !attempted && alternative && remaining > 1 {
+        maximum.min(Duration::from_millis(300))
+    } else {
+        maximum
+    }
+}

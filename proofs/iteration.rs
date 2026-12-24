@@ -302,3 +302,20 @@ fn first_attempt_identity() {
     assert_eq!(fresh, (next != first && vacant).then_some(42));
     assert_eq!(slot, Some((first, saved)));
 }
+
+#[kani::proof]
+fn first_attempt_limit() {
+    let nanos: u32 = kani::any();
+    kani::assume(nanos < 1_000_000_000);
+    let max = Duration::new(kani::any(), nanos);
+    let attempted = kani::any();
+    let alternative = kani::any();
+    let remaining = kani::any();
+    let limit = iteration::attempt_limit(max, attempted, alternative, remaining);
+    assert!(limit <= max);
+    assert!(limit.is_zero() == max.is_zero());
+    if limit != max {
+        assert!(!attempted && alternative && remaining >= 2);
+        assert_eq!(limit, Duration::from_millis(300));
+    }
+}

@@ -75,9 +75,14 @@ authoritative service are outside this interface.
 ## Scope and limits
 
 The default [configuration](../src/resolver.rs) allows 64 exchanges over
-eight seconds, 900 ms per attempt, 16 active dependencies and up to 32
+eight seconds, at most 900 ms per attempt, 16 active dependencies and up to 32
 candidate addresses per referral. A matched truncated reply and TCP retry
-share an attempt. The resolver rotates through the published [root hints](../src/roots.rs).
+share an attempt. Under RES-05, local policy caps the first exchange on each new delegation
+(including roots) at 300 ms if a distinct untried address is queued and at least two
+exchanges remain. Later attempts use the configured maximum. The overall
+deadline always applies. A queued address may prove unreachable even when
+eligible. See `first_attempt_limit` and `first_attempt_backoff`. This is a local
+choice under RFC 1035 §7.2. The resolver rotates through the published [root hints](../src/roots.rs).
 Explicit root addresses are trusted. Learned addresses pass a basic filter
 for private and special-use ranges unless explicitly enabled. This filter
 is not an egress firewall. The caller controls the destination port.
