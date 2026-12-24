@@ -154,7 +154,7 @@ To run individual proofs, use the following commands.
 - `kani proofs/special.rs` checks local name policy and private subnet boundaries.
 - `kani proofs/answer.rs` checks that retained records preserve their type and data within [documented bounds](specs/recursive-resolution.md#retaining-records).
 - `kani proofs/cache.rs` checks freshness, deadlines and capacity decisions.
-- `kani proofs/transport.rs` checks ID and port selection, root questions and single-byte label UDP decisions.
+- `kani proofs/transport.rs` checks [UDP matching, bind retries, TCP framing and deadline handling](specs/dns-transport.md#verification-evidence).
 
 The resolver's network I/O, recursive traversal and concurrency are exercised
 by tests. The Kani harnesses verify specific properties under the bounds in

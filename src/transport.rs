@@ -79,12 +79,24 @@ fn bind_query(
     deadline: Instant,
     mut random: impl FnMut() -> io::Result<u32>,
 ) -> io::Result<(UdpSocket, u16)> {
+    bind_with_retry(
+        || {
+            remaining(deadline)?;
+            random()
+        },
+        |port| UdpSocket::bind(SocketAddr::new(local, port)),
+    )
+}
+
+pub(crate) fn bind_with_retry<S>(
+    mut draw: impl FnMut() -> io::Result<u32>,
+    mut bind: impl FnMut(u16) -> io::Result<S>,
+) -> io::Result<(S, u16)> {
     let mut attempts = BIND_ATTEMPTS;
     loop {
         attempts -= 1;
-        remaining(deadline)?;
-        let (id, port) = id_and_port(random()?);
-        match UdpSocket::bind(SocketAddr::new(local, port)) {
+        let (id, port) = id_and_port(draw()?);
+        match bind(port) {
             Ok(socket) => return Ok((socket, id)),
             Err(e) if e.kind() == ErrorKind::AddrInUse && attempts > 0 => continue,
             Err(e) => return Err(e),
@@ -103,12 +115,16 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
 
 // Socket timeouts apply per syscall. Recompute even after a partial frame,
 // an interrupted call or a platform-specific early timeout.
-fn timed<T>(
-    deadline: Instant,
+fn timed<T>(deadline: Instant, operation: impl FnMut(Duration) -> io::Result<T>) -> io::Result<T> {
+    timed_with(|| remaining(deadline), operation)
+}
+
+pub(crate) fn timed_with<T>(
+    mut time_left: impl FnMut() -> io::Result<Duration>,
     mut operation: impl FnMut(Duration) -> io::Result<T>,
 ) -> io::Result<T> {
     loop {
-        match operation(remaining(deadline)?) {
+        match operation(time_left()?) {
             Err(e)
                 if matches!(
                     e.kind(),
@@ -118,7 +134,7 @@ fn timed<T>(
                 continue
             }
             result => {
-                remaining(deadline)?;
+                time_left()?;
                 return result;
             }
         }
@@ -249,24 +265,44 @@ fn attempt(
     }
 }
 
-fn tcp(server: SocketAddr, mut frame: &[u8], deadline: Instant) -> io::Result<Vec<u8>> {
+fn tcp(server: SocketAddr, frame: &[u8], deadline: Instant) -> io::Result<Vec<u8>> {
     let mut stream = TcpStream::connect_timeout(&server, remaining(deadline)?)?;
-    while !frame.is_empty() {
-        let n = timed(deadline, |left| {
+    write_frame(frame, |bytes| {
+        timed(deadline, |left| {
             stream.set_write_timeout(Some(left))?;
-            stream.write(frame)
-        })?;
+            stream.write(bytes)
+        })
+    })?;
+    read_frame(|bytes| {
+        timed(deadline, |left| {
+            stream.set_read_timeout(Some(left))?;
+            stream.read(bytes)
+        })
+    })
+}
+
+/// Write the length-prefixed query. The callback follows Write::write.
+pub(crate) fn write_frame(
+    mut frame: &[u8],
+    mut write: impl FnMut(&[u8]) -> io::Result<usize>,
+) -> io::Result<()> {
+    while !frame.is_empty() {
+        let n = write(frame)?;
         if n == 0 {
             return Err(ErrorKind::WriteZero.into());
         }
         frame = &frame[n..];
     }
-    let mut read = |mut bytes: &mut [u8]| -> io::Result<()> {
+    Ok(())
+}
+
+/// Consume one length-prefixed reply. The callback follows Read::read.
+pub(crate) fn read_frame(
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> io::Result<Vec<u8>> {
+    let mut fill = |mut bytes: &mut [u8]| -> io::Result<()> {
         while !bytes.is_empty() {
-            let n = timed(deadline, |left| {
-                stream.set_read_timeout(Some(left))?;
-                stream.read(bytes)
-            })?;
+            let n = read(bytes)?;
             if n == 0 {
                 return Err(ErrorKind::UnexpectedEof.into());
             }
@@ -275,9 +311,9 @@ fn tcp(server: SocketAddr, mut frame: &[u8], deadline: Instant) -> io::Result<Ve
         Ok(())
     };
     let mut prefix = [0; 2];
-    read(&mut prefix)?;
-    let mut reply = vec![0; u16::from_be_bytes(prefix) as usize];
-    read(&mut reply)?;
+    fill(&mut prefix)?;
+    let mut reply = vec![0; usize::from(u16::from_be_bytes(prefix))];
+    fill(&mut reply)?;
     Ok(reply)
 }
 

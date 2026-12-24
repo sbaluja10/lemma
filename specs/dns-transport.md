@@ -42,7 +42,7 @@ authenticate its contents or establish authority for any records.
 
 ## Verification evidence
 
-The [Kani harnesses](../proofs/transport.rs) cover three properties.
+The [Kani harnesses](../proofs/transport.rs) cover the following properties.
 
 - TR-R01–02. For every 32-bit draw, the low 16 bits select the ID and
   the high 14 bits select the port offset. Uniformity depends on the OS
@@ -53,5 +53,24 @@ The [Kani harnesses](../proofs/transport.rs) cover three properties.
   to 20 bytes, UDP ignores exactly the mismatches and requests TCP exactly
   for matching replies with TC set. This decision precedes body validation.
 
-[Loopback tests](../tests/transport.rs) exercise socket behavior, framing,
-malformed responses and deadlines. They do not prove TR-R05 or TR-R06.
+- TR-R02. For any 16 draws and 0–16 initial port collisions, retry each
+  collision until success, exhaustion, a draw timeout or a permission
+  error. Each attempt uses the corresponding port and any success returns
+  the matching ID. This assumes the callbacks report their outcome correctly.
+- TR-R04. For a six-byte outbound frame, every combination of partial
+  writes offers exactly the unsent suffix. A zero write returns WriteZero.
+- TR-R04–05. For every two-byte prefix, the reader requests exactly the
+  declared body size. With an immediate EOF after the prefix, only zero
+  length completes framing. An empty body still fails DNS validation.
+  For bodies up to four bytes, all splits of a seven-byte stream and all
+  early EOF positions preserve the body or report UnexpectedEof. No byte
+  from the following frame is consumed.
+- TR-R06. For a simulated countdown of 0–3 ticks and 0–255 transient
+  failures, each attempt receives the remaining time. A success or
+  permission error at expiry becomes TimedOut. Retries can independently
+  return Interrupted, WouldBlock or TimedOut.
+
+[Loopback tests](../tests/transport.rs) exercise real sockets, framing,
+malformed responses and deadlines. The proofs assume conforming I/O
+callbacks. They exclude kernel behavior, wall-clock scheduling, complete
+message validation and arbitrary-length sequences of partial reads.
