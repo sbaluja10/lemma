@@ -58,10 +58,10 @@ Unlinked harnesses can check additional implementation invariants.
 | RES-02 | Partial | exact_glue_for_a_sibling learned_ipv4_excludes_special_ranges learned_ipv6_is_global_unicast_only learned_address_admission distinct_servers_keep_their_order address_family_fallback | Address policy and one sibling shape. Excludes complete delegation processing. |
 | RES-03 | Partial | authority_and_error_rules address_admission cname_redirect owner_and_question_must_match two_aliases_with_authority alias_with_unrequested_address address_octets retained_bytes retained_names retained_soa | Classifier fixtures and action table. Excludes arbitrary answer sections and traversal. |
 | RES-04 | Partial | lifetime_limits negative_with_soa unrelated_soa_and_wrong_type | All TTL pairs, selected negative evidence. |
-| RES-05 | Partial | budget_is_monotone active_question_cycle full_dependency_path | Charge and entry checks. Excludes caller sequencing and I/O. |
+| RES-05 | Partial | budget_is_monotone dispatch_budget_and_window active_question_cycle full_dependency_path | Request dispatch and entry checks. Excludes clock sampling, the shared work object and I/O. |
 | RES-06 | Direct | question_type_partition | All 16-bit types at the admissibility predicate. |
 | QM-01 | Partial | binary_labels_are_indivisible first_eligible_suffix | Suffix selection and route ordering. Excludes the route map. |
-| QM-02 | Partial | progress_and_bounds ten_round_limit budget_is_monotone | Count schedule and single charge. Fallback paths remain open. |
+| QM-02 | Partial | progress_and_bounds ten_round_limit budget_is_monotone dispatch_budget_and_window | Count schedule and per-request dispatch. Fallback paths remain open. |
 | QM-03 | Partial | probe_progress_and_alias_policy | Probe action after classification. Parent fallback is tested. |
 | QM-04 | Partial | replay_only_same_authority | Admission and replay under a one-label authority. Excludes transaction map keying and shared cache separation. |
 

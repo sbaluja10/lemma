@@ -319,11 +319,15 @@ impl<T: Exchange> Resolver<T> {
                     Some(saved)
                 }
                 Entry::Vacant(entry) => {
-                    if !policy::charge(&mut work.remaining) {
-                        return Err(ResolveError::Budget);
-                    }
-                    let deadline = now + self.config.attempt_timeout.min(work.deadline - now);
-                    let step = self.request(&mut cut, server, asked, ty, deadline, &mut last)?;
+                    let start = Instant::now();
+                    let step = iteration::dispatch(
+                        &mut work.remaining,
+                        work.deadline.saturating_duration_since(start),
+                        self.config.attempt_timeout,
+                        |window| {
+                            self.request(&mut cut, server, asked, ty, start + window, &mut last)
+                        },
+                    )?;
                     entry.insert(ProbeResult::save(probe.is_some(), &cut.zone, step.as_ref()));
                     step
                 }

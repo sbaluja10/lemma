@@ -89,6 +89,12 @@ Running a public recursive service requires additional protections.
 
 [Resolution harnesses](../proofs/resolution.rs) check the following.
 
+- RES-05 — [Dispatch](../proofs/iteration.rs) checks every 16-bit
+  budget and every pair of representable attempt and remaining durations.
+  A zero time window or exhausted budget prevents dispatch. Otherwise
+  one exchange is charged, including on failure, with a window equal
+  to the smaller duration. The clock, work sharing across calls and
+  transport are outside this proof.
 - RES-01 — For single-octet labels in a three-label query, a two-label
   candidate and one-label current zone, a closer cut matches exactly
   the query's last two labels after ASCII folding. A separate binary-label

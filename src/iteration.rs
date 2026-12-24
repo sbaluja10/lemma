@@ -71,6 +71,24 @@ pub(crate) fn admit<N: Eq>(active: &[(N, u16)], name: &N, ty: u16) -> Result<(),
     }
 }
 
+/// All fresh exchanges use the same budget, including NS dependencies.
+/// The caller samples the remaining lifetime immediately before dispatch.
+pub(crate) fn dispatch<T>(
+    remaining: &mut u16,
+    lifetime: Duration,
+    attempt: Duration,
+    request: impl FnOnce(Duration) -> Result<T, ResolveError>,
+) -> Result<T, ResolveError> {
+    let window = lifetime.min(attempt);
+    if window.is_zero() {
+        return Err(ResolveError::Timeout);
+    }
+    if !crate::policy::charge(remaining) {
+        return Err(ResolveError::Budget);
+    }
+    request(window)
+}
+
 /// Preserve an IPv6 fallback after an A lookup, unless the name does not
 /// exist or cannot be an NS target (RFC 2181 §10.3).
 pub(crate) fn try_ipv6(ty: u16, result: Result<Status, ResolveError>) -> bool {
