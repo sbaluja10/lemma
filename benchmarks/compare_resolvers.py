@@ -49,7 +49,7 @@ def check(rows, suite):
 def run():
     OUT.mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items()
-           if k not in {"LEMMA_REVERSE", "LEMMA_SMOKE", "LEMMA_DEEP"}}
+           if k not in {"LEMMA_REVERSE", "LEMMA_SMOKE", "LEMMA_DEEP", "LEMMA_READERS"}}
     cmd = ["cargo", "bench", "--locked", "--features", "unbound"]
     subprocess.run(cmd + ["--bench", "recursion", "--bench", "resolvers", "--no-run"],
                    env=env, cwd=HERE, check=True)

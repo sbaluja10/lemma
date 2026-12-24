@@ -1,4 +1,7 @@
 //! Isolated multi-server hierarchy. All network traffic goes to loopback.
+#[path = "support/readers.rs"]
+mod readers;
+
 use hickory_proto::{
     op::Query,
     rr::{Name as HName, RData, RecordType},
@@ -191,6 +194,16 @@ async fn run() {
         options.allow_server.push("192.0.2.0/24".parse().unwrap());
         Recursor::with_options(&config.roots, options, route.clone()).unwrap()
     };
+    if std::env::var_os("LEMMA_READERS").is_some() {
+        return readers::run(
+            || new_lemma(false),
+            new_hickory,
+            snapshot,
+            ZONES[depth],
+            quick,
+        )
+        .await;
+    }
     println!("round,workload,library,lookups,datagrams,median_ns,p95_ns,root,bench,child,site");
     for round in 0..=if quick { 1 } else { 9 } {
         for (workload, n) in [("cold", 128), ("same_zone", 256), ("hit", 8192)] {

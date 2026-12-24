@@ -118,3 +118,41 @@ Hits repeat one name and must generate zero packets. All misses must use
 the network. One lookup runs at a time, with no injected delay or loss.
 These workloads exclude DNSSEC, public networks, throughput under load,
 and TCP fallback. Avoid extrapolating them to Internet performance.
+
+## Shared cache throughput
+
+Run `LEMMA_READERS=1 cargo bench --locked --bench recursion` in this
+directory. [Run one](apple-m4-resolvers/readers.csv) and
+[run two](apple-m4-resolvers/readers-repeat.csv) used Lemma 0599c9c,
+Hickory Recursor 0.26.4 and the same Apple M4 and Rust toolchain as above.
+Values are median **million lookups per second** across 24 measured rounds.
+Higher is faster.
+
+| Callers | Names | Lemma | Hickory |
+| ---: | --- | ---: | ---: |
+| 1 | One | 15.85 | 3.32 |
+| 2 | Shared | 8.87 | 4.67 |
+| 2 | Distinct | 8.98 | 5.55 |
+| 4 | Shared | 5.48 | 7.24 |
+| 4 | Distinct | 5.60 | 9.62 |
+| 8 | Shared | 3.88 | 4.92 |
+| 8 | Distinct | 4.67 | 6.00 |
+
+The [fixture](benches/support/readers.rs) primes a shared resolver for each
+library from the one-referral hierarchy. Each worker makes 131,072 serial
+A lookups of one pre-parsed name. All workers either ask the same question
+or use a different name each. Both APIs must return the expected single
+address on every lookup. Any upstream datagram during measurement fails
+the run. Hickory takes an owned query, so the timed call includes cloning
+the parsed question. Lemma borrows a name. Each thread runs inside its
+own current-thread Tokio runtime for both libraries.
+
+Elapsed time starts at barrier release and ends when the last worker
+finishes. Divide total calls by that duration. Each invocation excludes
+one warm-up round, then balances workload and library order across 12
+rounds. Lemma led at one and two callers. Hickory led at four and eight,
+including when each worker used a distinct name. Lemma's ready cache has
+a shared mutex. The figures include scheduling and reference counting,
+so they cannot attribute the entire difference to locking. These are
+saturated hits with no work between calls. They do not predict throughput
+for mixed cache misses and network traffic.
