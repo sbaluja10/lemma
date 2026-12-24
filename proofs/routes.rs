@@ -53,3 +53,33 @@ fn first_eligible_suffix() {
         assert_eq!(actual.len(), wire.len() - start);
     }
 }
+
+#[kani::proof]
+fn route_publication() {
+    use routes::Update::*;
+    let now: u64 = kani::any();
+    let expires: u64 = kani::any();
+    let outage: bool = kani::any();
+    let existing: Option<u64> = kani::any();
+    let count: usize = kani::any();
+    let capacity: usize = kani::any();
+    kani::assume(count <= capacity && (existing.is_none() || count > 0));
+
+    let action = routes::update(now, expires, outage, existing, count, capacity);
+    let live = matches!(existing, Some(end) if now < end);
+    let allowed = capacity > 0 && now < expires && (!outage || !live);
+    assert_eq!(action != Skip, allowed);
+    assert_eq!(
+        action == EvictAndStore,
+        allowed && existing.is_none() && count == capacity
+    );
+    let after = match action {
+        Skip => count,
+        Store => count + usize::from(existing.is_none()),
+        EvictAndStore => (count - 1) + 1,
+    };
+    assert!(after <= capacity);
+    if live && outage {
+        assert_eq!(action, Skip);
+    }
+}

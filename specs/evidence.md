@@ -74,7 +74,7 @@ Unlinked harnesses can check additional implementation invariants.
 | CAC-R03 | Partial | flight_key_identity bounded_admission joined_lookup_deadline | A matching flight takes priority on a miss. Excludes map mutation, wake-ups and concurrent schedules. |
 | CAC-R04 | Partial | cache_scope_and_failure_lifetime consistent_publication dependency_admission | Scope, publication and bounded admission before map mutation. |
 | CAC-R05 | Partial | cache_scope_and_failure_lifetime finite_failure_lifetime freshness_and_deadline | Error lifetimes and freshness. Excludes storage under contention. |
-| CAC-R06 | Partial | zone_outage_requires_all_failures ds_stays_on_parent_side | Complete-set outage trigger and DS eligibility. Excludes remembering the outage and recovering from it. |
+| CAC-R06 | Partial | zone_outage_requires_all_failures ds_stays_on_parent_side route_publication | Outage trigger, DS eligibility, expiry and replacement policy. Excludes actual map mutation and concurrent recovery. |
 | CAC-R07 | Partial | bounded_admission consistent_publication dependency_admission | Capacity arithmetic starting at consistent counts. No lock or map mutation proof. |
 | LOC-01 | Partial | loopback_by_type | Two-byte prefix and all ASCII casings of localhost. |
 | LOC-02 | Partial | no_public_resolution | One mixed-case invalid suffix. |

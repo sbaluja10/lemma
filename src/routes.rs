@@ -33,6 +33,32 @@ pub(crate) fn ancestors(mut suffix: &[u8], qtype: u16) -> impl Iterator<Item = &
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Update {
+    Skip,
+    Store,
+    EvictAndStore,
+}
+
+// Evaluate freshness under the map lock. A failure must neither displace
+// a live successful route nor prolong an outage that is already visible.
+pub(crate) fn update<T: Ord>(
+    now: T,
+    expires: T,
+    outage: bool,
+    existing: Option<T>,
+    occupied: usize,
+    capacity: usize,
+) -> Update {
+    if capacity == 0 || expires <= now || (outage && existing.as_ref().is_some_and(|e| e > &now)) {
+        Update::Skip
+    } else if occupied >= capacity && existing.is_none() {
+        Update::EvictAndStore
+    } else {
+        Update::Store
+    }
+}
+
 impl Routes {
     pub fn new(capacity: usize) -> Self {
         Self {
@@ -86,23 +112,25 @@ impl Routes {
     }
 
     fn store(&self, zone: &Name, server: Option<IpAddr>, expires: Instant) {
-        if self.capacity == 0 || expires <= Instant::now() {
+        if self.capacity == 0 {
             return;
         }
         let key = zone.as_wire().to_ascii_lowercase().into_boxed_slice();
         let mut entries = self.entries.lock().unwrap();
-        // An older failed lookup cannot displace a fresh success, or
-        // extend an already published failure while it is still active.
-        if server.is_none()
-            && entries
-                .get(&key)
-                .is_some_and(|r| Instant::now() < r.expires)
-        {
-            return;
-        }
-        if entries.len() >= self.capacity && !entries.contains_key(&key) {
-            let victim = entries.keys().next().unwrap().clone();
-            entries.remove(&victim);
+        match update(
+            Instant::now(),
+            expires,
+            server.is_none(),
+            entries.get(&key).map(|r| r.expires),
+            entries.len(),
+            self.capacity,
+        ) {
+            Update::Skip => return,
+            Update::Store => {}
+            Update::EvictAndStore => {
+                let victim = entries.keys().next().unwrap().clone();
+                entries.remove(&victim);
+            }
         }
         entries.insert(
             key,

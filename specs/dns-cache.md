@@ -124,6 +124,11 @@ already in flight may still finish. Zero capacity disables suppression,
 and capacity pressure can evict failures. Outages involving external NS
 names or incomplete referrals remain outside this mechanism.
 
+The [route publication proof](../proofs/routes.rs) checks all consistent
+occupancies and arbitrary ordered ticks. At the locked freshness check an
+expired candidate cannot evict any route. An outage cannot replace a live
+entry or extend a current outage. The proof excludes map mutation.
+
 The [reachability proof](../proofs/resolution.rs) checks all 32 possible
 candidate observations and one more for arbitrary initial counts and
 completeness. Only the last failure of a complete unresponsive set can
