@@ -222,3 +222,114 @@ fn referral_candidate() {
         h.flags.authoritative && rr.class != 1
     );
 }
+
+// An authority SOA about a target must not shorten the alias lifetime.
+// A second alias for the same owner must agree, ignoring ASCII case.
+#[kani::proof]
+#[kani::unwind(4)]
+fn two_aliases_with_authority() {
+    let root = Name::ROOT;
+    let [a, b]: [u8; 2] = kani::any();
+    let first = Name::from_labels([&[a][..]]).unwrap();
+    let second = Name::from_labels([&[b][..]]).unwrap();
+    let mut h = response_header();
+    h.answers = 2;
+    h.authorities = 1;
+    let [x, y]: [u32; 2] = kani::any();
+    let one = Record {
+        owner: (&root).into(),
+        class: 1,
+        ttl: x,
+        data: Rdata::Cname((&first).into()),
+    };
+    let two = Record {
+        ttl: y,
+        data: Rdata::Cname((&second).into()),
+        ..one
+    };
+    let n = NameRef::from(&first);
+    let soa = Soa {
+        mname: n,
+        rname: n,
+        serial: 0,
+        refresh: 0,
+        retry: 0,
+        expire: 0,
+        minimum: 0,
+    };
+    let authority = Record {
+        owner: n,
+        class: 1,
+        ttl: 0,
+        data: Rdata::Soa(soa),
+    };
+    let result = classify(
+        h,
+        question(&root),
+        std::iter::once(one).chain(std::iter::once(two)),
+        std::iter::once(authority),
+        &root,
+        1,
+        &root,
+    );
+    let fold = |v: u8| if (65..=90).contains(&v) { v + 32 } else { v };
+    assert_eq!(result.is_some(), fold(a) == fold(b));
+    if let Some(decision) = result {
+        let Decision::Alias(name, ttl) = decision else {
+            unreachable!()
+        };
+        assert!(matches!(name.as_wire(),[1,v,0] if fold(*v)==fold(a)));
+        assert_eq!(ttl, if (x | y) >> 31 != 0 { 0 } else { x.min(y) });
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn unrelated_soa_and_wrong_type() {
+    let root = Name::ROOT;
+    let byte: u8 = kani::any();
+    let other = Name::from_labels([&[byte][..]]).unwrap();
+    let mut h = response_header();
+    h.answers = 1;
+    h.authorities = 1;
+    let n = NameRef::from(&root);
+    let answer = Record {
+        owner: n,
+        class: 1,
+        ttl: 0,
+        data: Rdata::Aaaa(&[0; 16]),
+    };
+    let soa = Soa {
+        mname: n,
+        rname: n,
+        serial: 0,
+        refresh: 0,
+        retry: 0,
+        expire: 0,
+        minimum: 60,
+    };
+    let unrelated: bool = kani::any();
+    let owner = if unrelated { (&other).into() } else { n };
+    let authority = Record {
+        owner,
+        class: 1,
+        ttl: 90,
+        data: Rdata::Soa(soa),
+    };
+    let result = classify(
+        h,
+        question(&root),
+        std::iter::once(answer),
+        std::iter::once(authority),
+        &root,
+        1,
+        &root,
+    );
+    assert_eq!(result.is_none(), unrelated);
+    if let Some(decision) = result {
+        let Decision::Complete(Status::NoData, records, 60) = decision else {
+            unreachable!()
+        };
+        assert!(records.is_empty());
+    }
+}

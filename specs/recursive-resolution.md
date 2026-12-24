@@ -96,7 +96,11 @@ Running a public recursive service requires additional protections.
 
 [Scripted hierarchies](../tests/recursive.rs) exercise exchanges across
 multiple servers, including RES-02 sibling glue and outside-zone targets.
-They do not prove the full traversal or arbitrary response safety.
+A loopback hierarchy rejects mixed delegation owners, a suffix beginning
+inside a binary label, unrelated additional records, loopback, link-local
+and IPv4-mapped IPv6 glue. The test verifies the exact destination trace
+and reuse of the accepted answer. These scenarios do not prove full
+traversal or arbitrary response safety.
 
 ### Classifying parsed sections
 
@@ -119,9 +123,16 @@ the production classifier with these section shapes.
 - RES-01. With one authority NS and no answers, only a non-authoritative
   NOERROR with an IN NS reaches referral processing. The candidate still
   requires a closer cut before any server can be used.
+- RES-03–04. Two authoritative CNAMEs for the same root owner must agree
+  under ASCII folding. Each target has one arbitrary one-byte label. Reject
+  conflicts and take the smaller effective TTL for matching targets. A
+  zero-lifetime SOA for the alias target cannot override that lifetime.
+- RES-04. For a root A query with only an AAAA answer, an SOA at the
+  root yields NODATA with the SOA-derived lifetime. An SOA one label below
+  the root is rejected. This fixture uses a 90-second TTL and MINIMUM of 60.
 
 These fixtures assume validated, consistent sections. They do not prove
-multi-record selection, referral traversal or behavior under packet loss.
+arbitrary record combinations, referral traversal or behavior under packet loss.
 
 ### Retaining records
 

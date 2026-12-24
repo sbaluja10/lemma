@@ -795,3 +795,123 @@ fn late_failure_cannot_retire_another_lookups_new_route() {
         [ROOT, PARENT, PARENT, PARENT, ROOT, CHILD, ROOT, CHILD].map(IpAddr::from)
     );
 }
+
+// A single isolated socket plays all logical authorities. Map only the
+// expected addresses. No glue can cause a connection to a real endpoint.
+#[test]
+fn hostile_referrals_fall_back_without_contacting_advertised_traps() {
+    use lemma::transport::DnsTransport;
+    use std::{net::UdpSocket, thread};
+    const GOOD: [u8; 4] = [93, 184, 216, 34];
+    const TRAP: [u8; 4] = [93, 184, 216, 35];
+    struct Isolated {
+        endpoint: SocketAddr,
+        path: Arc<Mutex<Vec<IpAddr>>>,
+    }
+    impl Exchange for Isolated {
+        fn exchange(
+            &self,
+            server: SocketAddr,
+            owner: &Name,
+            ty: u16,
+            deadline: Instant,
+        ) -> io::Result<Vec<u8>> {
+            self.path.lock().unwrap().push(server.ip());
+            assert!(
+                [ROOT, PARENT, OTHER, GOOD]
+                    .map(IpAddr::from)
+                    .contains(&server.ip()),
+                "untrusted destination {server}"
+            );
+            DnsTransport.exchange(self.endpoint, owner, ty, deadline)
+        }
+    }
+    let limit = Duration::from_secs(3);
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket.set_read_timeout(Some(limit)).unwrap();
+    let path = Arc::new(Mutex::new(Vec::new()));
+    let transport = Isolated {
+        endpoint: socket.local_addr().unwrap(),
+        path: path.clone(),
+    };
+    let config = Config {
+        roots: vec![ROOT.into(), PARENT.into(), OTHER.into()],
+        max_exchanges: 4,
+        timeout: limit,
+        attempt_timeout: limit,
+        ..Config::default()
+    };
+    let resolver = Resolver::new(config, transport);
+    let client = thread::spawn(move || {
+        let a = resolver
+            .resolve(&name("\x04host.child.example"), 1)
+            .unwrap();
+        assert_eq!(a.addresses().collect::<Vec<_>>(), [IpAddr::from(CHILD)]);
+        let again = resolver
+            .resolve(&name("\x04HOST.child.example"), 1)
+            .unwrap();
+        assert!(Arc::ptr_eq(&a, &again));
+    });
+    let send = |mut bytes: Vec<u8>| {
+        let mut query = [0; 512];
+        let (len, peer) = socket.recv_from(&mut query).unwrap();
+        assert_eq!(
+            &query[12..len],
+            b"\x05\x04host\x05child\x07example\0\0\x01\0\x01"
+        );
+        bytes[..2].copy_from_slice(&query[..2]);
+        socket.send_to(&bytes, peer).unwrap();
+    };
+    let q = name("\x04host.child.example");
+    let zone = name("child.example");
+    let ns = name("ns.child.example");
+    let delegation = rr(&zone, Rdata::Ns((&ns).into()));
+    // Two different delegation owners, even though both are ancestors.
+    send(reply(
+        &q,
+        1,
+        false,
+        0,
+        &[],
+        &[delegation, rr(&name("example"), Rdata::Ns((&ns).into()))],
+        &[rr(&ns, Rdata::A(&TRAP))],
+    ));
+    // Label-looking suffix bytes in a single label are not a zone cut.
+    let binary = name("host.child.example");
+    assert!(q.as_wire().ends_with(binary.as_wire()));
+    send(reply(
+        &q,
+        1,
+        false,
+        0,
+        &[],
+        &[rr(&binary, Rdata::Ns((&ns).into()))],
+        &[rr(&ns, Rdata::A(&TRAP))],
+    ));
+    // Only the matching public address is eligible. The other records
+    // would redirect the resolver or inject a false answer for the client.
+    send(reply(
+        &q,
+        1,
+        false,
+        0,
+        &[],
+        &[delegation],
+        &[
+            rr(&q, Rdata::A(&TRAP)),
+            rr(&ns, Rdata::A(&[127, 0, 0, 1])),
+            rr(&ns, Rdata::A(&[169, 254, 169, 254])),
+            rr(
+                &ns,
+                Rdata::Aaaa(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 127, 0, 0, 1]),
+            ),
+            rr(&name("NS.CHILD.example"), Rdata::A(&GOOD)),
+        ],
+    ));
+    send(address(&q, &CHILD));
+    client.join().unwrap();
+    assert_eq!(
+        *path.lock().unwrap(),
+        [ROOT, PARENT, OTHER, GOOD].map(IpAddr::from)
+    );
+}
