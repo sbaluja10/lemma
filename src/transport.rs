@@ -187,18 +187,23 @@ pub(crate) fn query_frame<'a>(
     header.additionals = u16::from(use_edns);
     let start = 2 + HEADER_LEN;
     let end = start + wire.len();
-    let opt = if use_edns {
-        crate::edns::REQUEST.as_slice()
+    // Assemble the fixed fields together so only one write depends on
+    // the name's end offset. This keeps the all-lengths proof tractable.
+    let [hi, lo] = qtype.to_be_bytes();
+    let [class_hi, class_lo] = IN.to_be_bytes();
+    let mut tail = [0; 4 + crate::edns::REQUEST.len()];
+    tail[..4].copy_from_slice(&[hi, lo, class_hi, class_lo]);
+    let tail_len = if use_edns {
+        tail[4..].copy_from_slice(&crate::edns::REQUEST);
+        tail.len()
     } else {
-        &[]
+        4
     };
-    let size = end + 4 + opt.len();
+    let size = end + tail_len;
     frame[..2].copy_from_slice(&((size - 2) as u16).to_be_bytes());
     frame[2..start].copy_from_slice(&header.to_outgoing_bytes());
     frame[start..end].copy_from_slice(wire);
-    frame[end..end + 2].copy_from_slice(&qtype.to_be_bytes());
-    frame[end + 2..end + 4].copy_from_slice(&IN.to_be_bytes());
-    frame[end + 4..size].copy_from_slice(opt);
+    frame[end..size].copy_from_slice(&tail[..tail_len]);
     &frame[..size]
 }
 
