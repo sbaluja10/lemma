@@ -18,7 +18,6 @@ use lemma::{
     write_message, Config, Header, Name, Rdata, Record, Resolver, Soa,
 };
 use std::{
-    io,
     net::{IpAddr, SocketAddr, UdpSocket},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -67,14 +66,14 @@ impl ConnectionProvider for Route {
     }
 }
 impl Exchange for Route {
+    fn endpoint(&self, server: SocketAddr) -> SocketAddr {
+        self.local(server.ip())
+    }
     fn exchange(
         &self,
-        server: SocketAddr,
-        name: &Name,
-        qtype: u16,
-        deadline: Instant,
-    ) -> io::Result<Vec<u8>> {
-        DnsTransport.exchange(self.local(server.ip()), name, qtype, deadline)
+        attempt: &mut lemma::transport::Attempt<'_>,
+    ) -> Result<Vec<u8>, lemma::transport::ExchangeError> {
+        DnsTransport.exchange(attempt)
     }
 }
 
@@ -88,7 +87,7 @@ fn rr<'a>(owner: &'a Name, data: Rdata<'a>) -> Record<'a> {
 }
 
 fn serve(level: usize, depth: usize, counters: Arc<[AtomicUsize]>) -> SocketAddr {
-    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let socket = UdpSocket::bind(if level < 2 { "127.0.0.1:0" } else { "[::1]:0" }).unwrap();
     let addr = socket.local_addr().unwrap();
     thread::spawn(move || {
         let mut input = [0; 2048];

@@ -54,16 +54,16 @@ Unlinked harnesses can check additional implementation invariants.
 
 | Rule | Scope | Kani harnesses | Boundary or gap |
 | --- | --- | --- | --- |
-| RES-01 | Partial | strictly_closer_cut suffix_inside_binary_label_is_not_a_zone ds_stays_on_parent_side ordered_label_boundaries first_eligible_suffix referral_candidate apex_authority_selection | Selected cuts, single NS at a one-byte apex and route candidates before cache lookup. |
-| RES-02 | Partial | exact_glue_for_a_sibling learned_ipv4_excludes_special_ranges learned_ipv6_is_global_unicast_only learned_address_admission distinct_servers_keep_their_order address_family_fallback apex_authority_selection apex_glue_selection full_address_set | One NS and IPv4 glue at a one-byte apex, one sibling shape and a full candidate list. Excludes arbitrary sections. |
-| RES-03 | Partial | authority_and_error_rules address_admission cname_redirect owner_and_question_must_match two_aliases_with_authority alias_with_unrequested_address address_octets retained_bytes retained_names retained_soa | Classifier fixtures and action table. Excludes arbitrary answer sections and traversal. |
+| RES-01 | Partial | route_then_roots referral_preserves_parent strictly_closer_cut suffix_inside_binary_label_is_not_a_zone ds_stays_on_parent_side ordered_label_boundaries first_eligible_suffix referral_candidate apex_authority_selection | Selected cuts, single NS at a one-byte apex and route candidates before cache lookup. |
+| RES-02 | Partial | address_expiry_and_fallback address_error_exhausts_cut exact_glue_for_a_sibling learned_ipv4_excludes_special_ranges learned_ipv6_is_global_unicast_only learned_address_admission distinct_servers_keep_their_order address_family_fallback apex_authority_selection apex_glue_selection full_address_set | One NS and IPv4 glue at a one-byte apex, one sibling shape and a full candidate list. Excludes arbitrary sections. |
+| RES-03 | Partial | finish_or_redirect authority_and_error_rules address_admission cname_redirect owner_and_question_must_match two_aliases_with_authority alias_with_unrequested_address address_octets retained_bytes retained_names retained_soa | Classifier fixtures and action table. Includes terminal and redirect transitions. Excludes arbitrary answer sections and full traversal. |
 | RES-04 | Partial | lifetime_limits negative_with_soa unrelated_soa_and_wrong_type | All TTL pairs, root and single-label apex denials, selected unrelated SOAs. |
-| RES-05 | Partial | budget_is_monotone first_attempt_limit dispatch_budget_and_window shared_dependency_budget active_question_cycle full_dependency_path first_attempt_identity | Attempt cap given candidate availability, dispatch, entry checks, inline attempt identity and one nested Work scope with up to three attempts, including child failure. Abstract deadline and attempt storage. Excludes clock sampling, recursive wiring and I/O. |
+| RES-05 | Partial | first_attempt_limit shared_dependency_budget exhausted_dependency_budget root_order_and_deadline dependency_round_trip nested_address_restores_alias budget_is_monotone dispatch_budget_and_window active_question_cycle full_dependency_path first_attempt_identity | Attempt cap given candidate availability, three ledger reservations at budgets 0–3 and 65535, entry checks, two suspended callers, deadline polling and inline attempt identity. Excludes clock sampling, the shared work object and I/O. |
 | RES-06 | Direct | question_type_partition | All 16-bit types at the admissibility predicate. |
 | RES-07 | Partial | stable_small_rrset address_set_lifetime | Equality patterns through eight values and TTL reduction for two A records. Excludes large-set hashing and cache publication. |
 | QM-01 | Partial | binary_labels_are_indivisible first_eligible_suffix original_or_probe_question | Suffix selection and route ordering. Excludes the route map. |
 | QM-02 | Partial | progress_and_bounds ten_round_limit per_authority_disclosure budget_is_monotone dispatch_budget_and_window | Exact counts and per-request dispatch. Fallback paths remain open. |
-| QM-03 | Partial | probe_progress_and_alias_policy per_authority_disclosure | Probe action and per-authority progress. Actual parent stack restoration is tested. |
+| QM-03 | Partial | referral_preserves_parent probe_progress_and_alias_policy per_authority_disclosure | Probe action and per-authority progress. Checks one saved parent with a remaining server. |
 | QM-04 | Partial | replay_only_same_authority first_attempt_identity | Admission and replay under a one-label authority. Excludes transaction map keying and shared cache separation. |
 | QM-05 | Partial | probe_hint_scope | Every IP pair and ordered clock inputs at the reuse predicate. One-byte zones. Excludes map lookup and publication. |
 
@@ -76,7 +76,7 @@ Unlinked harnesses can check additional implementation invariants.
 | CAC-R03 | Partial | flight_key_identity bounded_admission joined_lookup_deadline | Kani checks admission and follower decisions, excluding map mutation, wake-ups and scheduling. The [cache regression](dns-cache.md#verification) exercises four followers and at most one retry generation with real threads. |
 | CAC-R04 | Partial | cache_scope_and_failure_lifetime consistent_publication dependency_admission single_bucket_scope | Scope, publication and bounded admission before map mutation. |
 | CAC-R05 | Partial | cache_scope_and_failure_lifetime finite_failure_lifetime freshness_and_deadline consistent_publication | Error lifetimes, freshness and late failure admission. Excludes storage under contention. |
-| CAC-R06 | Partial | zone_outage_requires_all_failures ds_stays_on_parent_side route_publication apex_glue_selection | Outage trigger, DS eligibility, expiry and replacement policy. Excludes actual map mutation and concurrent recovery. |
+| CAC-R06 | Partial | route_then_roots referral_preserves_parent address_expiry_and_fallback zone_outage_requires_all_failures ds_stays_on_parent_side route_publication apex_glue_selection | Outage trigger, DS eligibility, expiry and replacement policy. Excludes actual map mutation and concurrent recovery. |
 | CAC-R07 | Partial | bounded_admission consistent_publication dependency_admission paired_bucket_eviction | Capacity arithmetic starting at consistent counts. No lock or map mutation proof. |
 | LOC-01 | Partial | loopback_by_type final_label_partition | All final labels, one prefix shape. Excludes network dispatch. |
 | LOC-02 | Partial | no_public_resolution final_label_partition | All final labels, one prefix shape. Excludes network dispatch. |
@@ -98,6 +98,34 @@ Unlinked harnesses can check additional implementation invariants.
 | ED-02 | Partial | extended_code_and_fallback reject_named_opt option_framing | Placement and duplicate checks, options up to eight bytes. |
 | ED-03 | Partial | extended_code_and_fallback wire_address_with_opt | Code composition and wire admission of a root A reply with OPT. Excludes retry scheduling and cache mutation. |
 | ED-04 | Partial | extended_code_and_fallback one_legacy_retry | Fallback decision, attempt count and deadline preservation. Assumes the callback reports the decision correctly. |
+
+## Resolution limits
+
+[Contract](resolution-limits.md) · [Independent acceptance suite](../evals/limits/README.md).
+The counter proofs check individual transitions. Driver and socket integration
+are exercised separately on loopback.
+
+| Rule | Scope | Kani harnesses | Boundary or gap |
+| --- | --- | --- | --- |
+| WRK-01 | Partial | initial_allowance | All u16 values at construction. Driver creates the owner. |
+| WRK-02 | Partial | step_preserves_accounting | Counter transition. [Verus checks the scheduler](resolution-limits.md#verus-evidence-for-wrk-02-and-end-01) under a callback contract. |
+| WRK-03 | Direct | budget_is_monotone step_preserves_accounting | All counter states at the work transition. |
+| WRK-04 | Partial | step_preserves_accounting | Zero and last-unit transitions. Driver return path excluded. |
+| WRK-05 | Partial | child_can_spend_last_unit_before_parent_resumes | One child borrows the parent counter. |
+| QRY-01 | Partial | permit_lifecycle | Bound callback arguments for a fixed endpoint and root name. |
+| QRY-02 | Partial | reservation_transition permit_lifecycle dispatch_budget_and_window | Arbitrary starting balance, selected keys, drop and error outcomes. |
+| QRY-03 | Partial | reservation_transition permit_lifecycle | Balance checks and callback invocation. Move semantics checked separately by compile-fail examples. |
+| QRY-04 | Partial | fallback_permit one_legacy_retry | UDP then TCP and EDNS retry control checked separately. |
+| QRY-05 | Partial | fallback_permit permit_lifecycle | At most two sends in these traces. No proof over arbitrary transports. |
+| RET-01 | Partial | retry_identity | One-octet labels, IPv4, both transports and arbitrary types. |
+| RET-02 | Partial | retry_initialisation retry_transition_and_resumption | All retry limits and admissible counts in a two-entry table. |
+| RET-03 | Partial | retry_transition_and_resumption fallback_permit | Two protocols share one ledger. |
+| RET-04 | Partial | retry_transition_and_resumption | Both positions of two existing keys. Driver ownership excluded. |
+| TIM-01 | Partial | absolute_deadline_and_validation | Duration clock, excludes actual locks and waits. |
+| TIM-02 | Partial | exchange_preserves_deadline_and_enforces_expiry | Opening a window preserves the original end. |
+| TIM-03 | Partial | exchange_preserves_deadline_and_enforces_expiry dispatch_budget_and_window one_legacy_retry | Arithmetic and selected fallback paths. |
+| TIM-04 | Partial | permit_lifecycle absolute_deadline | Issuance, consumption and timed operation checks. Excludes OS scheduling and cache waits. |
+| END-01 | Partial | step_preserves_accounting | Counter transition. [Verus bounds the loop](resolution-limits.md#verus-evidence-for-wrk-02-and-end-01). Concrete callbacks and cleanup are outside the proof. |
 
 ## [Sandbox destination policy](egress.md)
 

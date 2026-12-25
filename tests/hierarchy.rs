@@ -18,20 +18,20 @@ const OPT: &[u8] = &[0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0];
 struct Local([SocketAddr; 4]);
 
 impl Exchange for Local {
-    fn exchange(
-        &self,
-        server: SocketAddr,
-        q: &Name,
-        ty: u16,
-        deadline: Instant,
-    ) -> io::Result<Vec<u8>> {
+    fn endpoint(&self, server: SocketAddr) -> SocketAddr {
         let IpAddr::V4(ip) = server.ip() else {
             panic!("unexpected address")
         };
         let [192, 0, 2, i @ 1..=4] = ip.octets() else {
             panic!("unexpected server")
         };
-        EdnsTransport.exchange(self.0[usize::from(i - 1)], q, ty, deadline)
+        self.0[usize::from(i - 1)]
+    }
+    fn exchange(
+        &self,
+        attempt: &mut lemma::transport::Attempt<'_>,
+    ) -> Result<Vec<u8>, lemma::transport::ExchangeError> {
+        EdnsTransport.exchange(attempt)
     }
 }
 
@@ -215,5 +215,107 @@ fn concurrent_minimised_alias_across_zones_with_edns_and_tcp_fallback() {
             socket.recv_from(&mut [0; 512]).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
+    }
+}
+
+#[test]
+fn edns_downgrade_and_tcp_each_require_another_permit() {
+    for (queries, retries, error) in [
+        (1, 2, lemma::ResolveError::Budget),
+        (2, 2, lemma::ResolveError::Budget),
+        (3, 0, lemma::ResolveError::NoNameserver),
+    ] {
+        let (listener, socket) = support::loopback_pair();
+        let addr = socket.local_addr().unwrap();
+        socket.set_read_timeout(Some(LIMIT)).unwrap();
+        let resolver = Resolver::new(
+            Config {
+                roots: vec![addr.ip()],
+                port: addr.port(),
+                max_queries: queries,
+                max_retries: retries,
+                attempt_timeout: LIMIT,
+                timeout: LIMIT,
+                ..Config::default()
+            },
+            EdnsTransport,
+        );
+        let client = thread::spawn(move || resolver.resolve(&name("www.example"), 1));
+        respond(&socket, "www.example", 1, true, |p| {
+            p[3] = 1;
+            p[11] = 0;
+        });
+        if queries == 2 {
+            respond(&socket, "www.example", 1, false, |p| p[2] = 0x82);
+        }
+        assert_eq!(client.join().unwrap().unwrap_err(), error);
+        listener.set_nonblocking(true).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(
+            socket.recv_from(&mut [0; 512]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
+fn reply_before_failed_fallback_keeps_the_zone_reachable() {
+    for downgrade in [false, true] {
+        let (listener, child) = support::loopback_pair();
+        let root = UdpSocket::bind("127.0.0.1:0").unwrap();
+        for socket in [&root, &child] {
+            socket.set_read_timeout(Some(LIMIT)).unwrap();
+        }
+        let local = Local([
+            root.local_addr().unwrap(),
+            child.local_addr().unwrap(),
+            child.local_addr().unwrap(),
+            child.local_addr().unwrap(),
+        ]);
+        let resolver = Resolver::new(
+            Config {
+                roots: vec![[192, 0, 2, 1].into()],
+                allow_private: true,
+                attempt_timeout: Duration::from_millis(200),
+                timeout: LIMIT,
+                ..Default::default()
+            },
+            local,
+        );
+        let client = thread::spawn(move || {
+            assert_eq!(
+                resolver.resolve(&name("example"), 1).unwrap_err(),
+                lemma::ResolveError::Timeout
+            );
+            resolver.resolve(&name("next.example"), 1).unwrap()
+        });
+        delegate(&root, "example", 2);
+        respond(&child, "example", 1, true, |p| {
+            if downgrade {
+                p[3] = 1;
+                p[11] = 0;
+            } else {
+                p[2] = 0x82;
+            }
+        });
+        // Leave TCP connected without a reply, or consume the plain retry silently.
+        if downgrade {
+            let mut buf = [0; 512];
+            let (n, _) = child.recv_from(&mut buf).unwrap();
+            assert!(n >= 12);
+            assert_eq!(buf[11], 0);
+        }
+        respond(&root, "next.example", 1, true, |p| {
+            p[2] = 0x84;
+            p[7] = 1;
+            p[11] = 1;
+            record(p, &[192, 12], 1, &[192, 0, 2, 42]);
+        });
+        assert_eq!(client.join().unwrap().status, Status::Positive);
+        drop(listener);
     }
 }

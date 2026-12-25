@@ -83,7 +83,7 @@ fn active_question_cycle() {
     let earlier = Name::from_labels([&[a][..]]).unwrap();
     let name = Name::from_labels([&[b][..]]).unwrap();
     let [old, ty]: [u16; 2] = kani::any();
-    let result = iteration::admit(&[(earlier, old)], &name, ty);
+    let result = iteration::admit(std::iter::once((&earlier, old)), &name, ty);
     let same = a.to_ascii_uppercase() == b.to_ascii_uppercase();
     assert_eq!(result == Err(ResolveError::Cycle), old == ty && same);
     assert_eq!(result.is_ok(), old != ty || !same);
@@ -98,7 +98,11 @@ fn full_dependency_path() {
     let len: usize = kani::any();
     kani::assume(len <= stack.len());
     let candidate: (u8, u16) = kani::any();
-    let result = iteration::admit(&stack[..len], &candidate.0, candidate.1);
+    let result = iteration::admit(
+        stack[..len].iter().map(|(n, t)| (n, *t)),
+        &candidate.0,
+        candidate.1,
+    );
     let mut matches = 0;
     for i in 0..16 {
         if stack[i] == candidate && i < len {
@@ -222,44 +226,6 @@ fn restored_length_boundary() {
     }
 }
 
-// Compare seconds and nanoseconds independently over the full Duration range.
-#[kani::proof]
-fn dispatch_budget_and_window() {
-    fn duration() -> Duration {
-        let nanos: u32 = kani::any();
-        kani::assume(nanos < 1_000_000_000);
-        Duration::new(kani::any(), nanos)
-    }
-    let ticks = |d: Duration| (d.as_secs(), d.subsec_nanos());
-    let lifetime = duration();
-    let attempt = duration();
-    let before: u16 = kani::any();
-    let mut left = before;
-    let mut called = false;
-    let response = if kani::any() {
-        Ok(kani::any::<u8>())
-    } else {
-        Err(error())
-    };
-    let result = iteration::dispatch(&mut left, lifetime, attempt, |window| {
-        called = true;
-        let value = ticks(window);
-        assert!(value > (0, 0) && value <= ticks(lifetime) && value <= ticks(attempt));
-        assert!(value == ticks(lifetime) || value == ticks(attempt));
-        response
-    });
-    if ticks(lifetime) == (0, 0) || ticks(attempt) == (0, 0) {
-        assert!(!called && left == before);
-        assert_eq!(result, Err(ResolveError::Timeout));
-    } else if before == 0 {
-        assert!(!called && left == 0);
-        assert_eq!(result, Err(ResolveError::Budget));
-    } else {
-        assert!(called && left == before - 1);
-        assert_eq!(result, response);
-    }
-}
-
 // Arbitrary keys stand for equality classes of (name, type, endpoint).
 // Exercise the first claim, repeats of failures and successes, and a
 // distinct lookup whose answer is supplied by the overflow map.
@@ -301,60 +267,6 @@ fn first_attempt_identity() {
     }
     assert_eq!(fresh, (next != first && vacant).then_some(42));
     assert_eq!(slot, Some((first, saved)));
-}
-
-#[kani::proof]
-#[kani::unwind(5)]
-fn shared_dependency_budget() {
-    let initial: u16 = kani::any();
-    let deadline: u32 = kani::any();
-    let fail: bool = kani::any();
-    let mut work = iteration::Work::<_, (), ()>::new(deadline, initial);
-    let mut sent = 0u16;
-    let window = Duration::from_secs(1);
-    let result = work.with_question(&Name::ROOT, 28, |parent| {
-        iteration::dispatch(&mut parent.remaining, window, window, |_| {
-            sent += 1;
-            Ok(())
-        })?;
-        let child = parent.with_question(&Name::ROOT, 1, |ns| {
-            assert_eq!(ns.active.len(), 2);
-            assert_eq!(ns.deadline, deadline);
-            iteration::dispatch(&mut ns.remaining, window, window, |_| {
-                sent += 1;
-                if fail {
-                    Err(ResolveError::NoNameserver)
-                } else {
-                    Ok(())
-                }
-            })
-        });
-        assert_eq!(parent.active.len(), 1);
-        if initial == 1 {
-            assert_eq!(child, Err(ResolveError::Budget));
-        } else if fail {
-            assert_eq!(child, Err(ResolveError::NoNameserver));
-        } else {
-            assert!(child.is_ok());
-        }
-        // Resume the parent even if the dependency failed.
-        iteration::dispatch(&mut parent.remaining, window, window, |_| {
-            sent += 1;
-            Ok(())
-        })
-    });
-    assert_eq!(sent, initial.min(3));
-    assert_eq!(work.remaining, initial - sent);
-    assert_eq!(work.deadline, deadline);
-    assert!(work.active.is_empty());
-    assert_eq!(
-        result,
-        if initial < 3 {
-            Err(ResolveError::Budget)
-        } else {
-            Ok(())
-        }
-    );
 }
 
 #[kani::proof]

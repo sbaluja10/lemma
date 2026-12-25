@@ -16,7 +16,7 @@ classic DNS and EDNS(0). The example accepts `--minimise`.
   most ten steps when each delegation advances as far as the probe.
   After nine successful probes use the original question. Every actual
   request, including fallback and dependencies, consumes the shared
-  exchange budget. See [RFC 9156 §2.3](https://www.rfc-editor.org/rfc/rfc9156#section-2.3).
+  query budget. See [RFC 9156 §2.3](https://www.rfc-editor.org/rfc/rfc9156#section-2.3).
 - QM-03. Check referrals against the probe's name and current authority.
   On an authoritative non-referral, advance within the same zone. Do not
   follow intermediate CNAMEs or infer descendant NXDOMAIN. An alternate

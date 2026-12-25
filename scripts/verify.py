@@ -12,7 +12,7 @@ import sys
 from evidence import ROOT, inventory, measured, verified_names
 
 # These SAT instances need the runner's memory to themselves.
-SERIAL = {"rdata_writer.rs", "referral.rs", "transport.rs"}
+SERIAL = {"machine.rs", "rdata_writer.rs", "referral.rs", "transport.rs"}
 
 
 def verify(filename):

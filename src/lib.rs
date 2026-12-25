@@ -120,6 +120,10 @@ mod cache;
 #[cfg(not(kani))]
 mod iteration;
 #[cfg(not(kani))]
+mod limits;
+#[cfg(not(kani))]
+mod machine;
+#[cfg(not(kani))]
 mod policy;
 #[cfg(not(kani))]
 mod referral;

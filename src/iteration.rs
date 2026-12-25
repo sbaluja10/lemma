@@ -59,72 +59,21 @@ pub(crate) fn name_wide(status: Status, followed_alias: bool) -> bool {
     status == Status::NxDomain && !followed_alias
 }
 
-/// One request, including nested searches. The clock and attempt storage
-/// are parameters so the work accounting can be checked without OS services.
-pub(crate) struct Work<D, F, A> {
-    pub(crate) deadline: D,
-    pub(crate) remaining: u16,
-    pub(crate) active: Vec<(Name, u16)>,
-    // Failed attempts stay empty. Successful A probes can be replayed
-    // within this resolution, but only under the same authority.
-    pub(crate) first: F,
-    pub(crate) attempts: A,
-}
-
-impl<D, F: Default, A: Default> Work<D, F, A> {
-    pub(crate) fn new(deadline: D, remaining: u16) -> Self {
-        Self {
-            deadline,
-            remaining,
-            active: Vec::new(),
-            first: F::default(),
-            attempts: A::default(),
-        }
-    }
-
-    /// After admission and a cache miss, unwind only the active question.
-    /// RFC 1035 §7.1 work charges survive even a failed dependency.
-    pub(crate) fn with_question<T>(
-        &mut self,
-        name: &Name,
-        ty: u16,
-        walk: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        self.active.push((name.clone(), ty));
-        let result = walk(self);
-        self.active.pop();
-        result
-    }
-}
-
 /// Check the active path before entering a dependency.
 /// Another question type for this name is a distinct dependency.
-pub(crate) fn admit<N: Eq>(active: &[(N, u16)], name: &N, ty: u16) -> Result<(), ResolveError> {
-    if active.iter().any(|(n, t)| *t == ty && n == name) {
+pub(crate) fn admit<'a, N: Eq + 'a>(
+    mut active: impl ExactSizeIterator<Item = (&'a N, u16)>,
+    name: &N,
+    ty: u16,
+) -> Result<(), ResolveError> {
+    let depth = active.len();
+    if active.any(|(n, t)| t == ty && n == name) {
         Err(ResolveError::Cycle)
-    } else if active.len() >= MAX_DEPTH {
+    } else if depth >= MAX_DEPTH {
         Err(ResolveError::Budget)
     } else {
         Ok(())
     }
-}
-
-/// All fresh exchanges use the same budget, including NS dependencies.
-/// The caller samples the remaining lifetime immediately before dispatch.
-pub(crate) fn dispatch<T>(
-    remaining: &mut u16,
-    lifetime: Duration,
-    attempt: Duration,
-    request: impl FnOnce(Duration) -> Result<T, ResolveError>,
-) -> Result<T, ResolveError> {
-    let window = lifetime.min(attempt);
-    if window.is_zero() {
-        return Err(ResolveError::Timeout);
-    }
-    if !crate::policy::charge(remaining) {
-        return Err(ResolveError::Budget);
-    }
-    request(window)
 }
 
 /// Preserve an IPv6 fallback after an A lookup, unless the name does not
