@@ -153,9 +153,9 @@ for every 16-bit budget. It assumes each DNS transition returns. With Verus
 Set `VERUS` to the executable path if it is outside PATH. This local check
 includes three deliberate faults and runs separately from Kani CI.
 
-GitHub Actions checks every `proofs/*.rs` file on pushes and pull requests,
-up to two files at a time. The state machine, SOA writer, referral and transport suites
-each run alone to limit peak memory. Local runs use one worker.
+GitHub Actions distributes the proof files across ten runners on full runs.
+The state machine, SOA writer, referral and transport suites each run alone
+on their runner to limit peak memory. Local runs use one worker.
 The **Kani proofs** check requires a complete successful run. Missing,
 repeated or unexpected harnesses fail the check. A successful GitHub job
 summarizes how many requirements have direct, partial or no linked evidence.
@@ -202,7 +202,9 @@ command runs no proofs. The same check precedes the CI proof run.
 CI splits proof files across runners. Use `python3 scripts/verify.py --plan`
 to list groups and `python3 scripts/verify.py --shard names` to repeat one.
 Each group must verify its exact harness inventory. New files enter the
-`other` group. Use `bash scripts/verify.sh` for a complete local run.
+`other` group. When it becomes the slowest group, compare the timestamps
+of `Verifying` and `Complete` in the job logs to rebalance `GROUPS`.
+Use `bash scripts/verify.sh` for a complete local run.
 Only Markdown and the PR metadata workflow, script and tests can skip
 proofs. Changes to the Kani workflow itself run the full suite.
 
