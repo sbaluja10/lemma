@@ -3,6 +3,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,19 +17,24 @@ from measure import ROOT, OUTPUT, medians
 OUT = OUTPUT / "cache-comparison"
 
 
-def build(folder, label):
-    env = dict(os.environ, CARGO_TARGET_DIR=str(OUT / label),
+def build_benches(folder, target_dir, suites):
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target_dir),
                CARGO_PROFILE_BENCH_LTO="false")
+    benches = [arg for name in suites for arg in ("--bench", name)]
     result = subprocess.check_output(
-        ["cargo", "bench", "--locked", "--bench", "cache", "--no-run", "--message-format=json"],
+        ["cargo", "bench", "--locked", *benches, "--no-run", "--message-format=json"],
         cwd=folder, env=env, text=True,
     )
-    binary, = (item["executable"] for item in map(json.loads, result.splitlines())
-               if item.get("executable") and item["target"]["name"] == "cache")
-    return binary
+    binaries = {item["target"]["name"]: item["executable"]
+                for item in map(json.loads, result.splitlines()) if item.get("executable")}
+    return {name: binaries[name] for name in suites}
 
 
-def baseline(revision, folder):
+def build(folder, label):
+    return build_benches(folder, OUT / label, ["cache"])["cache"]
+
+
+def export_baseline(revision, folder):
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=ROOT.parent)
     commit = git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").decode().strip()
@@ -42,7 +48,18 @@ def baseline(revision, folder):
     for name in ("Cargo.toml", "Cargo.lock", "build.rs"):
         (bench / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, bench / name)
-    return build(bench, "before")
+    # Keep the identical benchmark dependencies while matching the local
+    # path package's version on either side of a library version change.
+    metadata = subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--no-deps"],
+        cwd=folder, text=True)
+    version = json.loads(metadata)["packages"][0]["version"]
+    lock = bench / "Cargo.lock"
+    contents, count = re.subn(r'(?<=name = "lemma"\nversion = ")[^"]+', version, lock.read_text())
+    if count != 1:
+        raise ValueError("Expected one local lemma package")
+    lock.write_text(contents)
+    return bench
 
 
 def main():
@@ -51,7 +68,8 @@ def main():
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as work:
-        binaries = {"before": baseline(args.baseline, Path(work)), "after": build(ROOT, "after")}
+        before = export_baseline(args.baseline, Path(work))
+        binaries = {"before": build(before, "before"), "after": build(ROOT, "after")}
         paired = []
         for i in range(13):
             # Each binary goes first equally often in both workload orders.

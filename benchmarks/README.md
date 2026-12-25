@@ -1,7 +1,9 @@
 # DNS performance
 
 See [full resolver comparisons](resolvers.md) for the current loopback
-results with Hickory and Unbound. The codec measurements follow.
+results with Hickory and Unbound. The [1.0.0 release measurements](v1.md)
+compare two Lemma builds, including TCP fallback and cache-reader tails.
+The codec measurements follow.
 
 ## DNS codec performance
 
@@ -99,7 +101,8 @@ in the timed operations. On this build, `Header` occupied 20 bytes and
 
 ## CI rollout plan
 
-Performance checks are proposed. Only Kani currently runs in CI.
+The Linux library job checks adapter agreement and loopback correctness.
+The remaining timing gates are proposals.
 
 1. **Check the harness on every change.** In a separate read-only job, pin
    Rust and run `cargo bench --locked --bench headers -- --test` in this
