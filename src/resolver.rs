@@ -1,4 +1,6 @@
 //! Blocking, iterative resolution. See specs/recursive-resolution.md.
+mod work;
+use self::work::{Response, Work};
 use crate::routes::Routes;
 use crate::{
     cache::Cache,
@@ -111,12 +113,12 @@ type AttemptKey = (Name, u16, IpAddr);
 
 type Replay = Option<Box<ProbeResult<Step>>>;
 
-struct Work {
-    limits: NetworkLimits<Instant>,
+#[derive(Default)]
+struct Attempts {
     // Failed attempts stay empty. Successful A probes can be replayed
     // within this resolution, but only under the same authority.
     first: Option<(AttemptKey, Replay)>,
-    attempts: HashMap<AttemptKey, Replay>,
+    overflow: HashMap<AttemptKey, Replay>,
 }
 
 type Delegation = machine::Delegation<Instant>;
@@ -151,8 +153,8 @@ enum Phase {
 
 struct Search<'a, T> {
     resolver: &'a Resolver<T>,
-    work: Work,
-    path: Path<Instant>,
+    work: Work<Instant>,
+    attempts: Attempts,
     phase: Phase,
 }
 
@@ -160,17 +162,17 @@ impl<T: Exchange> Driver for Search<'_, T> {
     type Output = ResultAnswer;
 
     fn expired(&self) -> bool {
-        Instant::now() >= self.work.limits.end()
+        Instant::now() >= self.work.end()
     }
 
     // A callback performs one entry, poll or parent restoration. Only the
     // verified driver can request another transition.
     fn advance(&mut self, _: crate::limits::StepPermit) -> Option<ResultAnswer> {
         let next = match std::mem::replace(&mut self.phase, Phase::Enter) {
-            Phase::Enter => self.resolver.enter(&self.path, &mut self.work),
+            Phase::Enter => self.resolver.enter(self.work.path(), self.work.end()),
             Phase::Poll(walk, hint) => {
                 self.resolver
-                    .poll(&self.path.current, &mut self.work, walk, hint)
+                    .poll(&mut self.work, &mut self.attempts, walk, hint)
             }
             Phase::Resume(result) => self.resume(result),
         };
@@ -180,24 +182,24 @@ impl<T: Exchange> Driver for Search<'_, T> {
                 return None;
             }
             Ok(Exit::Dependency(child, waiting)) => {
-                self.path.suspend(*child, waiting);
+                self.work.suspend(*child, waiting);
                 return None;
             }
             Ok(Exit::Answer(answer)) => (Ok(answer), true),
             Ok(Exit::Reuse(answer)) => (Ok(answer), false),
             Err(error) => (Err(error), false),
         };
-        if !self.path.nested() {
+        if !self.work.path().nested() {
             return Some(result);
         }
         if publish && self.resolver.config.cache_capacity != 0 {
             if let Ok(answer) = &result {
                 self.resolver.cache.retain_dependency(
-                    &self.path.current.name,
-                    self.path.current.ty,
+                    &self.work.path().current.name,
+                    self.work.path().current.ty,
                     answer.clone(),
                     answer.expires,
-                    self.work.limits.end(),
+                    self.work.end(),
                 );
             }
         }
@@ -208,7 +210,7 @@ impl<T: Exchange> Driver for Search<'_, T> {
 
 impl<T> Search<'_, T> {
     fn resume(&mut self, result: ResultAnswer) -> Result<Exit, ResolveError> {
-        let (child, waiting) = self.path.resume().expect("nested path has a parent");
+        let (child, waiting) = self.work.resume();
         match waiting {
             Waiting::Alias(expires) => {
                 let mut answer = result?;
@@ -286,12 +288,8 @@ impl<T: Exchange> Resolver<T> {
                 let mut search = Search {
                     resolver: self,
                     phase: Phase::Enter,
-                    path: Path::new(name.clone(), qtype),
-                    work: Work {
-                        limits: limits.network,
-                        first: None,
-                        attempts: HashMap::new(),
-                    },
+                    work: Work::new(name.clone(), qtype, limits.network),
+                    attempts: Attempts::default(),
                 };
                 let answer = limits.work.run(&mut search)??;
                 let expires = answer.expires;
@@ -299,7 +297,7 @@ impl<T: Exchange> Resolver<T> {
             })
     }
 
-    fn enter(&self, path: &Path<Instant>, work: &mut Work) -> Result<Exit, ResolveError> {
+    fn enter(&self, path: &Path<Instant>, end: Instant) -> Result<Exit, ResolveError> {
         let question = &path.current;
         let name = &question.name;
         let qtype = question.ty;
@@ -335,7 +333,7 @@ impl<T: Exchange> Resolver<T> {
         path.admit()?;
         let dependency = path.nested() && self.config.cache_capacity != 0;
         if dependency {
-            if let Some(result) = self.cache.ready(name, qtype, work.limits.end()) {
+            if let Some(result) = self.cache.ready(name, qtype, end) {
                 let answer = result?;
                 if purpose == Purpose::Nameserver && answer.followed_alias {
                     return Err(ResolveError::AliasedNameserver);
@@ -354,15 +352,17 @@ impl<T: Exchange> Resolver<T> {
 
     fn poll(
         &self,
-        question: &Question,
-        work: &mut Work,
+        work: &mut Work<Instant>,
+        attempts: &mut Attempts,
         mut walk: Box<Walk>,
         mut hint: Option<Arc<crate::routes::Route>>,
     ) -> Result<Exit, ResolveError> {
+        let end = work.end();
+        let (question, dispatch) = work.split();
         let name = &question.name;
         let qtype = question.ty;
         let now = Instant::now();
-        let server = match walk.poll(now, work.limits.end())? {
+        let server = match walk.poll(now, end)? {
             Action::Query(server) => server,
             Action::Address(child) => return Ok(Exit::Dependency(child, Waiting::Address(walk))),
         };
@@ -383,47 +383,40 @@ impl<T: Exchange> Resolver<T> {
             && cut.servers.iter().any(|&ip| {
                 let candidate = (asked.clone(), ty, ip);
                 ip != server
-                    && !work
+                    && !attempts
                         .first
                         .as_ref()
                         .is_some_and(|(key, _)| key == &candidate)
-                    && !work.attempts.contains_key(&candidate)
+                    && !attempts.overflow.contains_key(&candidate)
             });
         let key = (asked.clone(), ty, server);
-        let slot = iteration::claim(&mut work.first, key, |key| match work.attempts.entry(key) {
-            Entry::Occupied(entry) => Attempt::Repeated(entry.into_mut().as_ref()),
-            Entry::Vacant(entry) => Attempt::Fresh(entry.insert(None)),
+        let slot = iteration::claim(&mut attempts.first, key, |key| {
+            match attempts.overflow.entry(key) {
+                Entry::Occupied(entry) => Attempt::Repeated(entry.into_mut().as_ref()),
+                Entry::Vacant(entry) => Attempt::Fresh(entry.insert(None)),
+            }
         });
-        let step = match slot {
-            Attempt::Repeated(prior) => {
-                walk.observe(false, false);
-                let Some(saved) = prior.and_then(|p| p.replay(&walk.cut().zone)) else {
-                    hint = None;
-                    return Ok(Exit::Poll(walk, hint));
-                };
-                Some(saved)
-            }
-            Attempt::Fresh(entry) => {
-                let step =
-                    self.request(&mut walk, server, asked, ty, &mut work.limits, alternative)?;
-                if let (Some(cache), Some((suffix, _)), Some(Step::Done(answer))) =
-                    (&self.probes, &probe, &step)
-                {
-                    if matches!(answer.status, Status::Positive | Status::NoData) {
-                        cache.remember(
-                            suffix,
-                            minimise::Hint {
-                                zone: walk.cut().zone.clone(),
-                                server,
-                                expires: answer.expires,
-                            },
-                            self.config.cache_capacity,
-                        );
-                    }
+        let step = match dispatch.run(slot, &mut walk, probe.is_some(), |walk, limits| {
+            let step = self.request(walk, server, asked, ty, limits, alternative)?;
+            if let (Some(cache), Some((suffix, _)), Some(Step::Done(answer))) =
+                (&self.probes, &probe, &step)
+            {
+                if matches!(answer.status, Status::Positive | Status::NoData) {
+                    cache.remember(
+                        suffix,
+                        minimise::Hint {
+                            zone: walk.cut().zone.clone(),
+                            server,
+                            expires: answer.expires,
+                        },
+                        self.config.cache_capacity,
+                    );
                 }
-                *entry = ProbeResult::save(probe.is_some(), &walk.cut().zone, step.as_ref());
-                step
             }
+            Ok(step)
+        })? {
+            Response::Skip => return Ok(Exit::Poll(walk, None)),
+            Response::Step(step) => step,
         };
         // Only the initial candidate can be a cached hint. Retire it
         // even if there is no time or budget left to revisit the roots.
@@ -432,7 +425,7 @@ impl<T: Exchange> Resolver<T> {
                 self.routes.forget(&route);
             }
         }
-        if Instant::now() >= work.limits.end() {
+        if Instant::now() >= end {
             return Err(ResolveError::Timeout);
         }
         let Some(step) = step else {

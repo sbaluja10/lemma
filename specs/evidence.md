@@ -40,7 +40,7 @@ Unlinked harnesses can check additional implementation invariants.
 | MSG-001 | Partial | field_boundaries count_never_wraps root_question_round_trip section_counts_and_opaque_bytes short_output_never_succeeds | Fixed sections and length arithmetic. |
 | MSG-002 | Partial | only_previous_boundaries pointer_after_literal_target nested_replay_matches_validation cname_respects_encoded_length | Fixed pointer layouts. |
 | MSG-003 | Direct | query_cardinality | Every opcode and question count at the cardinality check. |
-| MSG-004 | Partial | ipv4_and_ipv6_lengths address_answer txt_partitions compressed_mx compressed_soa mx_wire_order soa_wire_order | Selected records, TXT up to three bytes. |
+| MSG-004 | Partial | ipv4_and_ipv6_lengths address_answer txt_partitions compressed_mx compressed_soa mx_wire_order soa_wire_order | Selected records, TXT up to three bytes. [MX and SOA writer fixtures](dns-message.md#mail-exchange-start-of-authority-and-suffix-selection) check the complete name bytes before switching storage. |
 | MSG-005 | Partial | opaque_record_is_not_interpreted_as_a_name owner_compression_is_byte_exact longest_exact_suffix | Restricted types, payloads and suffix layouts. |
 | SRV-01 | Partial | srv_wire_fields reject_compressed_suffix literal_srv_output | Nine available RDATA bytes or a single pointer after one short label. |
 | SRV-02 | Partial | srv_wire_fields retained_srv | Decoded root and one-label retention. Client behavior is outside the library. |
@@ -57,8 +57,8 @@ Unlinked harnesses can check additional implementation invariants.
 | RES-01 | Partial | route_then_roots referral_preserves_parent strictly_closer_cut suffix_inside_binary_label_is_not_a_zone ds_stays_on_parent_side ordered_label_boundaries first_eligible_suffix referral_candidate apex_authority_selection | Selected cuts, single NS at a one-byte apex and route candidates before cache lookup. |
 | RES-02 | Partial | address_expiry_and_fallback address_error_exhausts_cut exact_glue_for_a_sibling learned_ipv4_excludes_special_ranges learned_ipv6_is_global_unicast_only learned_address_admission distinct_servers_keep_their_order address_family_fallback apex_authority_selection apex_glue_selection full_address_set | One NS and IPv4 glue at a one-byte apex, one sibling shape and a full candidate list. Excludes arbitrary sections. |
 | RES-03 | Partial | finish_or_redirect authority_and_error_rules address_admission cname_redirect owner_and_question_must_match two_aliases_with_authority alias_with_unrequested_address address_octets retained_bytes retained_names retained_soa | Classifier fixtures and action table. Includes terminal and redirect transitions. Excludes arbitrary answer sections and full traversal. |
-| RES-04 | Partial | lifetime_limits negative_with_soa unrelated_soa_and_wrong_type | All TTL pairs, root and single-label apex denials, selected unrelated SOAs. |
-| RES-05 | Partial | first_attempt_limit shared_dependency_budget exhausted_dependency_budget root_order_and_deadline dependency_round_trip nested_address_restores_alias budget_is_monotone dispatch_budget_and_window active_question_cycle full_dependency_path first_attempt_identity | Attempt cap given candidate availability, three ledger reservations at budgets 0–3 and 65535, entry checks, two suspended callers, deadline polling and inline attempt identity. Excludes clock sampling, the shared work object and I/O. |
+| RES-04 | Partial | lifetime_limits negative_with_soa unrelated_soa_and_wrong_type | All TTL pairs, [root and single-label apex denials and selected unrelated SOAs](../proofs/negative.rs). |
+| RES-05 | Partial | shared_work_base dispatch_preserves_shared_balance nested_spend_survives_resume first_attempt_limit shared_dependency_budget exhausted_dependency_budget root_order_and_deadline dependency_round_trip nested_address_restores_alias budget_is_monotone dispatch_budget_and_window active_question_cycle full_dependency_path first_attempt_identity | [Shared balances](resolution-limits.md#shared-query-accounting) at entry, fresh dispatch, replay and two suspended callers. Attempt cap, entry checks and deadline polling. Excludes full driver execution, clock sampling and I/O. |
 | RES-06 | Direct | question_type_partition | All 16-bit types at the admissibility predicate. |
 | RES-07 | Partial | stable_small_rrset address_set_lifetime | Equality patterns through eight values and TTL reduction for two A records. Excludes large-set hashing and cache publication. |
 | QM-01 | Partial | binary_labels_are_indivisible first_eligible_suffix original_or_probe_question | Suffix selection and route ordering. Excludes the route map. |
@@ -90,7 +90,7 @@ Unlinked harnesses can check additional implementation invariants.
 | --- | --- | --- | --- |
 | TR-R01 | Partial | independent_id_and_port creates_standard_iterative_query root_question_round_trip upstream_wire_query | Draw mapping and complete frame for 1–255 name bytes. Excludes actual sends. |
 | TR-R02 | Partial | bounded_bind_retries independent_id_and_port | Up to 16 collisions. Assumes random draws and bind callbacks. |
-| TR-R03 | Partial | root_response_match one_label_udp_action arbitrary_question_fields response_label_case | All expanded lengths for offsets and fields through 271 packet bytes. Name matching on root, one-byte and 63-byte labels. |
+| TR-R03 | Partial | root_response_match one_label_udp_action arbitrary_question_fields response_label_case | [All expanded lengths](../proofs/query_wire.rs) for offsets and fields through 271 packet bytes. Name matching on root, one-byte and 63-byte labels. |
 | TR-R04 | Partial | one_label_udp_action udp_size_gate upstream_wire_query write_every_byte_once tcp_length_field receive_sequence | Two UDP replies and one TCP callback, query frame, six-byte writes and length decoding. No socket proof. |
 | TR-R05 | Partial | udp_size_gate one_tcp_frame tcp_length_field receive_sequence | Datagram limits, short streams, all prefixes on immediate EOF. Two UDP replies with abstract validation and optional TCP completion. |
 | TR-R06 | Partial | absolute_deadline one_legacy_retry | Simulated countdown through three ticks and deadline reuse during fallback. |
@@ -116,7 +116,7 @@ are exercised separately on loopback.
 | QRY-02 | Partial | reservation_transition permit_lifecycle dispatch_budget_and_window | Arbitrary starting balance, selected keys, drop and error outcomes. |
 | QRY-03 | Partial | reservation_transition permit_lifecycle | Balance checks and callback invocation. Move semantics checked separately by compile-fail examples. |
 | QRY-04 | Partial | fallback_permit one_legacy_retry | UDP then TCP and EDNS retry control checked separately. |
-| QRY-05 | Partial | fallback_permit permit_lifecycle | At most two sends in these traces. No proof over arbitrary transports. |
+| QRY-05 | Partial | fallback_permit permit_lifecycle shared_work_base dispatch_preserves_shared_balance nested_spend_survives_resume | Arbitrary starting balances, one fresh key and replay, or two distinct keys across a resumption. Excludes arbitrary retry histories and custom transports. |
 | RET-01 | Partial | retry_identity | One-octet labels, IPv4, both transports and arbitrary types. |
 | RET-02 | Partial | retry_initialisation retry_transition_and_resumption | All retry limits and admissible counts in a two-entry table. |
 | RET-03 | Partial | retry_transition_and_resumption fallback_permit | Two protocols share one ledger. |

@@ -279,6 +279,101 @@ fn glueless_dependency_spends_the_parent_budget() {
 }
 
 #[test]
+fn alias_and_external_ns_share_query_budget() {
+    let alias = name("alias.example");
+    let target = name("target.example");
+    let ns = name("ns.other");
+    let path = [
+        (ROOT.into(), alias.clone(), 1),
+        (ROOT.into(), target.clone(), 1),
+        (ROOT.into(), ns.clone(), 1),
+        (CHILD.into(), target.clone(), 1),
+    ];
+    // Ten driver steps: enter and poll alias, enter and poll target,
+    // suspend for NS, enter and poll NS, resume, poll target, resume.
+    // A failed NS A lookup adds a final poll, another suspension and
+    // three steps for AAAA. The failed A query still costs a permit.
+    let ipv6 = [0x20, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    let mut fallback = path.to_vec();
+    fallback.insert(3, (ROOT.into(), ns.clone(), 28));
+    fallback[4].0 = ipv6.into();
+
+    for (expected, steps) in [(&path[..], 10), (&fallback[..], 15)] {
+        let cost = expected.len() as u16;
+        for (budget, work) in (0..=cost)
+            .map(|b| (b, 256))
+            .chain([(cost, steps - 1), (cost, steps)])
+        {
+            let history = History::default();
+            let transport = Network {
+                history: history.clone(),
+                respond: |server: IpAddr, q: &Name, ty| {
+                    if q == &alias {
+                        reply(
+                            q,
+                            ty,
+                            true,
+                            0,
+                            &[rr(q, Rdata::Cname((&target).into()))],
+                            &[],
+                            &[],
+                        )
+                    } else if q == &ns && cost == 5 {
+                        if ty == 1 {
+                            reply(q, ty, false, 2, &[], &[], &[])
+                        } else {
+                            reply(q, ty, true, 0, &[rr(q, Rdata::Aaaa(&ipv6))], &[], &[])
+                        }
+                    } else if q == &ns {
+                        address(q, &CHILD)
+                    } else if server == IpAddr::from(ROOT) {
+                        reply(
+                            q,
+                            ty,
+                            false,
+                            0,
+                            &[],
+                            &[rr(&name("example"), Rdata::Ns((&ns).into()))],
+                            &[],
+                        )
+                    } else {
+                        address(q, &OTHER)
+                    }
+                },
+            };
+            let resolver = Resolver::new(
+                Config {
+                    roots: vec![ROOT.into()],
+                    cache_capacity: 0,
+                    allow_private: true,
+                    max_queries: budget,
+                    max_work: work,
+                    ..Config::default()
+                },
+                transport,
+            );
+            let result = resolver.resolve(&alias, 1);
+            assert_eq!(
+                *history.lock().unwrap(),
+                expected[..usize::from(budget)],
+                "queries={budget}, work={work}"
+            );
+            if budget < cost || work < steps {
+                assert_eq!(result.unwrap_err(), ResolveError::Budget);
+            } else {
+                let answer = result.unwrap();
+                assert_eq!(answer.status, Status::Positive);
+                assert_eq!(answer.canonical_name, target);
+                assert_eq!(
+                    answer.addresses().collect::<Vec<_>>(),
+                    [IpAddr::from(OTHER)]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn negatives_need_authority_and_expiry() {
     for (code, status) in [(0, Status::NoData), (3, Status::NxDomain)] {
         let (resolver, history) = setup(
