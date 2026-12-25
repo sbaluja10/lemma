@@ -5,6 +5,7 @@ export GITHUB_REPOSITORY=example/repo ISSUE=42
 endpoint=repos/example/repo/issues/42
 script=$(sed -n '/^          endpoint=/,$p' .github/workflows/claims.yml)
 gh() {
+  shift
   case "$*" in
     --paginate*comments*) jq -r "${!#}" <<< "$comments" ;;
     "$endpoint/labels --paginate"*) echo "area"; echo "$current" ;;
