@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import argparse
 import json
 from collections import Counter
+from functools import partial
 import os
 from pathlib import Path
 import subprocess
@@ -16,10 +17,13 @@ SERIAL = {"machine.rs", "negative.rs", "query_wire.rs", "rdata_writer.rs",
           "referral.rs", "transport.rs"}
 
 
-def verify(filename):
+def verify(filename, *, jobs=1):
     print(f"Verifying {filename}", flush=True)
+    command = [os.getenv("KANI", "kani"), f"proofs/{filename}", "--output-format", "terse"]
+    if jobs > 1:
+        command.extend(["--jobs", str(jobs)])
     result = subprocess.run(
-        [os.getenv("KANI", "kani"), f"proofs/{filename}", "--output-format", "terse"],
+        command,
         cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     # Keep each file's output together when two workers are active.
@@ -66,12 +70,14 @@ def partition(harnesses):
     return groups
 
 
-def run_files(harnesses, workers):
+def run_files(harnesses, workers, *, harness_jobs=1):
+    if workers > 1 and harness_jobs > 1:
+        raise ValueError("Parallelize files or harnesses, never both")
     files = sorted(set(harnesses.values()))
     results = {file: verify(file) for file in files if file in SERIAL}
     parallel = [file for file in files if file not in SERIAL]
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        results.update(zip(parallel, pool.map(verify, parallel)))
+        results.update(zip(parallel, pool.map(partial(verify, jobs=harness_jobs), parallel)))
 
     completed = {}
     for file, names in results.items():
@@ -101,13 +107,13 @@ def main():
                              "not overall correctness or proof completion.\n")
         print(json.dumps(list(partition(harnesses))))
         return
+    workers = 2 if os.getenv("GITHUB_ACTIONS") == "true" else 1
     if args.shard is not None:
         files = partition(harnesses)[args.shard]
         expected = {name: f for name, f in harnesses.items() if f in files}
-        run_files(expected, 1)
+        run_files(expected, 1, harness_jobs=workers)
         print(f"Shard {args.shard} passed {len(expected)} harnesses")
         return
-    workers = 2 if os.getenv("GITHUB_ACTIONS") == "true" else 1
     evidence = measured(rules, harnesses, run_files(harnesses, workers))
     summary = (
         f"### Kani passed all {len(harnesses)} harnesses\n\n"

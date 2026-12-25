@@ -1,6 +1,8 @@
 """Regression tests for the Kani matrix and per-runner accounting."""
 
 from collections import Counter
+import os
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -55,6 +57,49 @@ class MatrixTests(unittest.TestCase):
             with patch.object(verify, "verify", side_effect=results):
                 with self.assertRaises(ValueError):
                     verify.run_files(expected, 1)
+
+
+class HarnessWorkerTests(unittest.TestCase):
+    # Kani 0.69.0 prefixes per-harness output only in parallel mode.
+    LOG = ("Thread 1: Checking harness output::b...\n"
+           "Thread 0: Checking harness a...\n"
+           "Complete - 2 successfully verified harnesses, 0 failures, 2 total.\n")
+
+    def test_thread_prefix_preserves_exact_accounting(self):
+        self.assertEqual(verify.verified_names(self.LOG, "one.rs"), ["b", "a"])
+        for bad in (self.LOG.replace("output::b", "a"), self.LOG.replace("Thread 0", "warning"),
+                    self.LOG.replace("2 total", "3 total"), self.LOG.replace("0 failures", "1 failure")):
+            with self.assertRaises(ValueError):
+                verify.verified_names(bad, "one.rs")
+
+    @patch("builtins.print")
+    @patch.object(verify.subprocess, "run")
+    def test_shard_worker_budget_and_isolation(self, run, _print):
+        for actions in ("true", "false"):
+            for file in sorted(verify.SERIAL | {"response.rs"}):
+                parallel = actions == "true" and file not in verify.SERIAL
+                log = self.LOG if parallel else self.LOG.replace("Thread 0: ", "").replace("Thread 1: ", "")
+                run.return_value = subprocess.CompletedProcess([], 0, log)
+                expected = {"a": file, "b": file}
+                with self.subTest(actions=actions, file=file), \
+                     patch.dict(os.environ, GITHUB_ACTIONS=actions), \
+                     patch.object(verify.sys, "argv", ["verify.py", "--shard", "sample"]), \
+                     patch.object(verify, "inventory", return_value=({}, expected)), \
+                     patch.object(verify, "GROUPS", {"sample": (file,)}):
+                    verify.main()
+                    flags = ["--jobs", "2"] if parallel else []
+                    self.assertEqual(run.call_args.args[0][1:],
+                                     [f"proofs/{file}", "--output-format", "terse", *flags])
+
+    @patch("builtins.print")
+    def test_failed_parallel_process_cannot_pass_with_complete_log(self, _print):
+        with patch.object(verify.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, self.LOG)):
+            with self.assertRaises(ValueError):
+                verify.run_files({"a": "one.rs", "b": "one.rs"}, 1, harness_jobs=2)
+
+    def test_nested_parallelism_is_rejected(self):
+        with self.assertRaises(ValueError):
+            verify.run_files({}, 2, harness_jobs=2)
 
 
 if __name__ == "__main__":
