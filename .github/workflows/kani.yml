@@ -32,27 +32,17 @@ jobs:
           python3 scripts/evidence.py
           shards=$(python3 scripts/verify.py --plan)
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
-      - name: Detect documentation and PR metadata changes
+      - name: Select proof scope
         id: changes
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        shell: bash
+        run: bash .github/kani_paths.sh
+      - name: Test proof selection and standalone tools
         run: |
-          # Compare the PR merge tree with its base, or the full push with its previous tip.
-          if [[ "$BASE" == 0000000000000000000000000000000000000000 ]]; then
-            BASE=$(git merge-base origin/main HEAD) || exit 0
-          fi
-          # Missing history, empty diffs and unknown paths all select full proofs.
-          paths="$RUNNER_TEMP/kani-paths"
-          git diff --no-renames --name-only -z "$BASE" HEAD -- > "$paths" || exit 0
-          [[ -s "$paths" ]] || exit 0
-          while IFS= read -r -d '' path; do
-            case "$path" in
-              *.md|.github/workflows/pr.yml|.github/pr.py|.github/test_pr.py) ;;
-              *) exit 0 ;;
-            esac
-          done < "$paths"
-          echo "skip=true" >> "$GITHUB_OUTPUT"
+          bash .github/test_kani_paths.sh
+          bash .github/test_claims.sh
+          python3 benchmarks/test_boat_dns.py
+          python3 benchmarks/vm-fault-lab/test_blind.py
 
   shard:
     needs: plan
@@ -90,7 +80,7 @@ jobs:
           [[ "$PLAN" == success ]] || exit 1
           if [[ "$SKIP" == true ]]; then
             [[ "$SHARDS" == skipped ]] || exit 1
-            echo "Documentation or PR metadata only. Index checked, proofs skipped." >> "$GITHUB_STEP_SUMMARY"
+            echo "Documentation, metadata or standalone tools only. Index and tests passed, proofs skipped." >> "$GITHUB_STEP_SUMMARY"
           else
             [[ "$SHARDS" == success ]] || exit 1
             echo "All scheduled Kani proof groups passed." >> "$GITHUB_STEP_SUMMARY"
