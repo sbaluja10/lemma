@@ -220,8 +220,14 @@ Each group must verify its exact harness inventory. New files enter the
 `other` group. When it becomes the slowest group, compare the timestamps
 of `Verifying` and `Complete` in the job logs to rebalance `GROUPS`.
 Use `bash scripts/verify.sh` for a complete local run.
-Only Markdown and the PR metadata workflow, script and tests can skip
-proofs. Changes to the Kani workflow itself run the full suite.
+
+The required check runs the index and offline tests on every change.
+It can skip proofs for changes confined to Markdown, PR metadata, issue
+claims, the Boat DNS benchmark scripts or `benchmarks/vm-fault-lab/`.
+These tools are independent of the proof inputs. Keep the allowlist in
+`.github/kani_paths.sh` in sync if a proof starts depending on them.
+Changes to the Kani workflow, its selector or the Rust benchmark crate
+run the full suite.
 
 A complete local coverage run checks every harness against the index.
 The JSON report lists direct, partial and open rules separately and
