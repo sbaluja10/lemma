@@ -216,3 +216,10 @@ The [resolver benchmarks](benchmarks/resolvers.md) compare Lemma with
 Hickory Recursor across one and three delegations. A separate loopback
 suite adds libunbound for address, alias, negative and cached lookups.
 Each run records latency and upstream query counts.
+
+## Claiming an issue
+
+Comment `claimed` on its own line with no other text. Capitalisation and
+surrounding whitespace are ignored. Edit or delete your comment to release
+the issue. It stays claimed while any matching comment remains. Labels
+indicate interest and do not grant exclusive ownership or assign anyone.
