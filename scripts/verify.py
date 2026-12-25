@@ -33,16 +33,19 @@ def verify(filename):
         return []
 
 
-# Balance by elapsed proof time from Actions run 51672053034. Each runner
-# processes one file at a time. New files automatically enter "other".
+# Balance by file times from Actions runs 51777270859 and 51778248285.
+# Keep headroom in "other" for new files.
 GROUPS = {
     "writer": ("rdata_writer.rs",),
     "transport": ("transport.rs",),
     "response": ("response.rs",),
     "answers": ("answer.rs", "referral.rs"),
-    "names": ("compression.rs", "minimise.rs", "name.rs"),
+    "names": ("compression.rs", "name.rs"),
     "records": ("records.rs", "encoding.rs", "rdata.rs"),
-    "resolution": ("resolution.rs", "iteration.rs", "special.rs"),
+    "resolution": ("resolution.rs", "iteration.rs"),
+    "limits": ("machine.rs", "limits_query.rs", "limits_retry.rs",
+               "limits_time.rs", "limits_work.rs"),
+    "wire": ("header.rs", "message.rs", "srv.rs", "suffix.rs"),
 }
 
 
