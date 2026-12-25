@@ -129,6 +129,14 @@ Running a public recursive service requires additional protections.
   and 65535. The Rust test `every_dependency_budget` exercises all 16-bit
   budgets for these keys. Both exclude driver wiring and I/O. `glueless_dependency_spends_the_parent_budget` tests the actual
   exchange history for budgets one through three.
+- RES-05 — [Shared query accounting](resolution-limits.md#shared-query-accounting)
+  covers production dispatch, replay and parent restoration. The offline
+  regression `alias_and_external_ns_share_query_budget` in
+  [recursive.rs](../tests/recursive.rs) disables caches and checks every
+  prefix of the four-message alias, referral, NS address and answer path.
+  A failed NS A query followed by AAAA takes five messages. Each path
+  succeeds on its last paid step (10 or 15), fails one step earlier even
+  after all sends, and returns Budget for each insufficient query limit.
 - RES-05 — [Dispatch](../proofs/limits_query.rs) checks an arbitrary
   16-bit query budget and representable attempt and remaining durations.
   Zero attempt duration is invalid. Zero lifetime or zero permits prevent
