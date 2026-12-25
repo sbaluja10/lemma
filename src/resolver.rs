@@ -109,6 +109,7 @@ struct Delegation {
     zone: Name,
     servers: Vec<IpAddr>,
     external: Vec<(Name, u16)>,
+    attempted: bool,
     reachability: policy::Reachability,
     progress: minimise::Progress,
     expires: Option<Instant>,
@@ -235,6 +236,7 @@ impl<T: Exchange> Resolver<T> {
             zone: Name::ROOT,
             servers: self.config.roots.clone(),
             external: Vec::new(),
+            attempted: false,
             reachability: policy::Reachability::default(),
             progress: minimise::Progress::default(),
             expires: None,
@@ -250,6 +252,7 @@ impl<T: Exchange> Resolver<T> {
                 zone: route.zone.clone(),
                 servers: vec![route.server.ok_or(ResolveError::ZoneUnavailable)?],
                 external: Vec::new(),
+                attempted: false,
                 reachability: policy::Reachability::default(),
                 progress: minimise::Progress::default(),
                 expires: None,
@@ -302,6 +305,16 @@ impl<T: Exchange> Resolver<T> {
                     continue;
                 }
             }
+            let alternative = !cut.attempted
+                && cut.servers.iter().any(|&ip| {
+                    let candidate = (asked.clone(), ty, ip);
+                    ip != server
+                        && !work
+                            .first
+                            .as_ref()
+                            .is_some_and(|(key, _)| key == &candidate)
+                        && !work.attempts.contains_key(&candidate)
+                });
             let key = (asked.clone(), ty, server);
             let slot =
                 iteration::claim(&mut work.first, key, |key| match work.attempts.entry(key) {
@@ -319,10 +332,17 @@ impl<T: Exchange> Resolver<T> {
                 }
                 Attempt::Fresh(entry) => {
                     let start = Instant::now();
+                    let limit = iteration::attempt_limit(
+                        self.config.attempt_timeout,
+                        cut.attempted,
+                        alternative,
+                        work.remaining,
+                    );
+                    cut.attempted = true;
                     let step = iteration::dispatch(
                         &mut work.remaining,
                         work.deadline.saturating_duration_since(start),
-                        self.config.attempt_timeout,
+                        limit,
                         |window| {
                             self.request(&mut cut, server, asked, ty, start + window, &mut last)
                         },
@@ -477,6 +497,7 @@ impl<T: Exchange> Resolver<T> {
                     zone: next.zone,
                     servers: next.servers,
                     external: next.external,
+                    attempted: false,
                     reachability: next.reachability,
                     progress: minimise::Progress::default(),
                     expires: Some(expires(next.ttl)),
