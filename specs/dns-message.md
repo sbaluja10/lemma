@@ -105,6 +105,12 @@ has one arbitrary one-octet label. The reader varies all 65,536 RDLENGTH
 values and the byte after the record. Success requires the exact encoded
 length and leaves the cursor immediately before that byte.
 
+The MX and SOA writer proofs build each name with the production constructors.
+Before passing it to the writer, they assert that the borrowed packet starts
+at offset zero and matches the complete one- or three-byte fixture, including
+case. Only the backing storage changes. The writer still compresses the names,
+sets RDLENGTH and writes all fields into the same 49-byte output buffer.
+
 - **MX** — `compressed_mx` and `mx_wire_order` check every 16-bit preference
   in network order followed by an exchange pointer to the owner. The
   resulting RDATA is four bytes.

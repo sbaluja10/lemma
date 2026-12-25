@@ -9,8 +9,9 @@ mod output {
     // A literal owner at 12 is also the compression target for the RDATA.
     fn encode(label: u8, data: Rdata<'_>, kind: u8, length: u8) -> [u8; 49] {
         let name = Name::from_labels([[label].as_slice()]).unwrap();
+        let wire = [1, label, 0];
         let rr = Record {
-            owner: (&name).into(),
+            owner: NameRef::from(&name).with_checked_wire(&wire),
             class: 1,
             ttl: 0,
             data,
@@ -40,10 +41,11 @@ mod output {
     fn mx_wire_order() {
         let label: u8 = kani::any();
         let name = Name::from_labels([[label].as_slice()]).unwrap();
+        let wire = [1, label, 0];
         let preference: u16 = kani::any();
         let data = Rdata::Mx {
             preference,
-            exchange: (&name).into(),
+            exchange: NameRef::from(&name).with_checked_wire(&wire),
         };
         let packet = encode(label, data, 15, 4);
         assert_eq!(packet[25], (preference >> 8) as u8);
@@ -57,10 +59,11 @@ mod output {
     fn soa_wire_order() {
         let label: u8 = kani::any();
         let name = Name::from_labels([[label].as_slice()]).unwrap();
+        let wire = [1, label, 0];
         let fields: [u32; 5] = kani::any();
         let data = Rdata::Soa(Soa {
-            mname: (&name).into(),
-            rname: (&Name::ROOT).into(),
+            mname: NameRef::from(&name).with_checked_wire(&wire),
+            rname: NameRef::from(&Name::ROOT).with_checked_wire(&[0]),
             serial: fields[0],
             refresh: fields[1],
             retry: fields[2],
