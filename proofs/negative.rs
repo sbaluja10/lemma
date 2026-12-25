@@ -1,13 +1,29 @@
 //! SOA authority and lifetime checks for negative responses.
 include!("support/response.rs");
 
+// Split independent SOA owner choices before exploring the classifier.
+// At the root both owner paths refer to the root. Keep both paths symbolic.
+#[kani::proof]
+#[kani::unwind(3)]
+fn negative_at_root() {
+    negative_case(true, kani::any());
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn negative_with_parent_soa() {
+    negative_case(false, false);
+}
+
 #[kani::proof]
 #[kani::unwind(3)]
 fn negative_with_soa() {
+    negative_case(false, true);
+}
+
+fn negative_case(at_root: bool, exact: bool) {
     let root = Name::ROOT;
     let child = Name::from_labels([&[kani::any::<u8>()][..]]).unwrap();
-    let at_root: bool = kani::any();
-    let exact: bool = kani::any();
     let name = if at_root { &root } else { &child };
     let mut q = question(name);
     q.qtype = kani::any();

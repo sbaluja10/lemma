@@ -273,7 +273,10 @@ classifier with these section shapes.
   only on NOERROR or NXDOMAIN. Preserve the arbitrary one-byte target label
   and apply the TTL high-bit rule.
 - RES-04. For the root or a one-byte label below it, vary all query types,
-  TTLs and MINIMUM values, with an SOA at the root or exact owner. Check
+  TTLs and MINIMUM values, with an SOA at the root or exact owner.
+  Three proofs share one classifier check. For a root query both owner
+  choices name the root. For a child query the SOA comes from either the
+  root or the child itself, checked separately. All use unwind 3. Check
   retry for contradictory apex NXDOMAIN and child-side DS NODATA, and
   the status and lifetime of accepted empty NOERROR or NXDOMAIN replies.
   A separate UDP integration test follows a referral to two authorities,
