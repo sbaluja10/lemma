@@ -81,12 +81,20 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: model-checking/kani-github-action@v1
+      - name: Install Kani with the runner's stable Rust
+        env:
+          KANI_VERSION: '0.69.0'
+        run: |
+          # Only the installer uses stable. Kani sets up its own compiler.
+          cargo +stable install --locked kani-verifier --version "=$KANI_VERSION"
+          cargo-kani setup
+          version=$(kani --version)
+          echo "$version"
+          [[ "$version" == "Kani Rust Verifier $KANI_VERSION "* ]]
+      - name: Run proof group
         env:
           PROOF_GROUP: ${{ matrix.group }}
-        with:
-          kani-version: '0.69.0'
-          command: python3 scripts/verify.py --shard "$PROOF_GROUP"
+        run: python3 scripts/verify.py --shard "$PROOF_GROUP"
 
   proofs:
     # Keep the required PR check distinct from a push with a smaller diff.
