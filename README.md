@@ -161,6 +161,11 @@ repeated or unexpected harnesses fail the check. A successful GitHub job
 summarizes how many requirements have direct, partial or no linked evidence.
 With Kani 0.69.0 installed, run the same suite locally with `bash scripts/verify.sh` from the repository root.
 
+Each CI shard runs one file at a time. It uses Kani's `--jobs 2` within
+the file except for the four memory-intensive suites in `SERIAL`. For
+example, run `kani proofs/response.rs --output-format terse --jobs 2` to
+reproduce the parallel response check.
+
 To run individual proofs, use the following commands.
 
 - `kani proofs/opcode.rs` verifies the operation code with [Kani](https://model-checking.github.io/kani/).

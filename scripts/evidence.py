@@ -52,8 +52,9 @@ def inventory(root=ROOT):
 
 def verified_names(log, filename):
     """Use only after the verifier exited successfully for this file."""
+    # With --jobs, Kani prefixes individual harnesses but not the summary.
     names = [name.split("::")[-1] for name in
-             re.findall(r"^Checking harness ([\w:]+)\.\.\.", log, re.M)]
+             re.findall(r"^(?:Thread [0-9]+: )?Checking harness ([\w:]+)\.\.\.", log, re.M)]
     summary = re.findall(
         r"^Complete - (\d+) successfully verified harness(?:es)?, 0 failures?, (\d+) total\.",
         log, re.M)
