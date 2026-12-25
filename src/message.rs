@@ -52,6 +52,23 @@ impl<'a> From<&'a Name> for NameRef<'a> {
 }
 
 impl<'a> NameRef<'a> {
+    // Keep the 255-byte Name buffer out of the writer's symbolic state.
+    // Check the entire wire image, including case, before changing storage.
+    // Matching bytes directly avoids a memcmp loop at unwind bound two.
+    #[cfg(kani)]
+    pub(crate) fn with_checked_wire(self, wire: &'a [u8]) -> Self {
+        assert_eq!(self.start, 0);
+        match (self.packet, wire) {
+            ([0], [0]) => {}
+            ([1, a, 0], [1, b, 0]) => assert_eq!(a, b),
+            _ => panic!("unexpected proof fixture"),
+        }
+        Self {
+            packet: wire,
+            start: 0,
+        }
+    }
+
     pub fn labels(self) -> impl Iterator<Item = &'a [u8]> + Clone {
         let mut pos = self.start;
         std::iter::from_fn(move || loop {
