@@ -12,7 +12,8 @@ import sys
 from evidence import ROOT, inventory, measured, verified_names
 
 # These SAT instances need the runner's memory to themselves.
-SERIAL = {"machine.rs", "rdata_writer.rs", "referral.rs", "transport.rs"}
+SERIAL = {"machine.rs", "negative.rs", "query_wire.rs", "rdata_writer.rs",
+          "referral.rs", "transport.rs"}
 
 
 def verify(filename):
@@ -33,19 +34,23 @@ def verify(filename):
         return []
 
 
-# Balance by file times from Actions runs 51777270859 and 51778248285.
-# Keep headroom in "other" for new files.
+# Balance whole files using Actions runs 51851989362, 51852852629 and 51852912104.
+# Keep the two halves of each long suite on different runners.
 GROUPS = {
-    "writer": ("rdata_writer.rs",),
-    "transport": ("transport.rs",),
+    "compression": ("compression.rs",),
+    "negative": ("negative.rs",),
     "response": ("response.rs",),
-    "answers": ("answer.rs", "referral.rs"),
-    "names": ("compression.rs", "name.rs"),
-    "records": ("records.rs", "encoding.rs", "rdata.rs"),
-    "resolution": ("resolution.rs", "iteration.rs"),
-    "limits": ("machine.rs", "limits_query.rs", "limits_retry.rs",
-               "limits_time.rs", "limits_work.rs"),
-    "wire": ("header.rs", "message.rs", "srv.rs", "suffix.rs"),
+    "transport": ("transport.rs", "edns.rs"),
+    "queries": ("query_wire.rs",),
+    "writer": ("rdata_writer.rs", "rdata.rs", "message.rs"),
+    "wire": ("header.rs", "encoding.rs"),
+    "answers": ("answer.rs",),
+    "delegation": ("referral.rs", "minimise.rs", "routes.rs"),
+    "names": ("name.rs", "suffix.rs", "name_limits.rs"),
+    "records": ("records.rs", "srv.rs"),
+    "resolution": ("resolution.rs", "cache.rs", "cache_key.rs", "hash_input.rs"),
+    "iteration": ("iteration.rs", "dname.rs"),
+    "machine": ("machine.rs", "shared_work.rs"),
 }
 
 

@@ -27,6 +27,19 @@ class MatrixTests(unittest.TestCase):
                          Counter(set(harnesses.values())))
         self.assertIn("future.rs", groups["other"])
 
+    def test_long_proofs_run_on_different_runners(self):
+        _, harnesses = verify.inventory()
+        groups = verify.partition(harnesses)
+        owner = {file: group for group, files in groups.items() for file in files}
+        for left, right in [
+            ("negative_with_soa", "two_aliases_with_authority"),
+            ("upstream_wire_query", "receive_sequence"),
+            ("nested_replay_matches_validation", "nested_pointers_terminate"),
+            ("soa_wire_order", "owner_compression_is_byte_exact"),
+        ]:
+            with self.subTest(left=left, right=right):
+                self.assertNotEqual(owner[harnesses[left]], owner[harnesses[right]])
+
     def test_stale_or_duplicate_assignments_fail(self):
         for files in [("gone.rs",), ("one.rs", "one.rs")]:
             with patch.object(verify, "GROUPS", {"test": files}):

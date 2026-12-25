@@ -153,9 +153,10 @@ for every 16-bit budget. It assumes each DNS transition returns. With Verus
 Set `VERUS` to the executable path if it is outside PATH. This local check
 includes three deliberate faults and runs separately from Kani CI.
 
-GitHub Actions distributes the proof files across ten runners on full runs.
-The state machine, SOA writer, referral and transport suites each run alone
-on their runner to limit peak memory. Local runs use one worker.
+GitHub Actions distributes whole proof files across fifteen jobs on full runs.
+Each job runs one file at a time. The negative-response and query-wire proofs
+can run independently of the other classifier and transport proofs.
+Local runs use one worker.
 The **Kani proofs** check requires a complete successful run. Missing,
 repeated or unexpected harnesses fail the check. A successful GitHub job
 summarizes how many requirements have direct, partial or no linked evidence.
@@ -179,6 +180,7 @@ To run individual proofs, use the following commands.
 - `kani proofs/routes.rs` checks candidate order and DS parent selection.
 - `kani proofs/referral.rs` checks [nameserver address admission and deduplication](specs/recursive-resolution.md#selecting-servers).
 - `kani proofs/response.rs` checks [classification of parsed sections](specs/recursive-resolution.md#classifying-parsed-sections).
+- `kani proofs/negative.rs` checks [SOA authority and negative lifetimes](specs/recursive-resolution.md#classifying-parsed-sections).
 - `kani proofs/minimise.rs` checks bounded suffix selection.
 - `kani proofs/srv.rs` checks service fields, literal targets and retention.
 - `kani proofs/dname.rs` checks literal targets and bounded DNAME substitution.
@@ -187,7 +189,8 @@ To run individual proofs, use the following commands.
 - `kani proofs/answer.rs` checks that retained records preserve their type and data within [documented bounds](specs/recursive-resolution.md#retaining-records).
 - `kani proofs/cache.rs` checks freshness, deadlines and capacity decisions.
 - `kani proofs/cache_key.rs` checks key identity and single-type, paired and name-wide lookups.
-- `kani proofs/transport.rs` checks [outgoing query bytes, UDP matching, TCP framing, EDNS retries and deadlines](specs/dns-transport.md#verification-evidence).
+- `kani proofs/query_wire.rs` checks [outgoing query bytes and echoed question matching](specs/dns-transport.md#verification-evidence).
+- `kani proofs/transport.rs` checks [UDP receive decisions, TCP framing, EDNS retries and deadlines](specs/dns-transport.md#verification-evidence).
 
 The resolver's network I/O, recursive traversal and concurrency are exercised
 by tests. The Kani harnesses verify specific properties under the bounds in
