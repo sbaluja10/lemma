@@ -154,13 +154,17 @@ Set `VERUS` to the executable path if it is outside PATH. This local check
 includes three deliberate faults and runs separately from Kani CI.
 
 GitHub Actions distributes whole proof files across fifteen jobs on full runs.
-Each job runs one file at a time. The negative-response and query-wire proofs
-can run independently of the other classifier and transport proofs.
-Local runs use one worker.
+Each job runs one file at a time. Within a file, CI uses Kani's `--jobs 2`
+except for the memory-intensive suites in [`SERIAL`](scripts/verify.py).
+The negative-response and query-wire proofs can run independently of the
+other classifier and transport proofs. Local runs use one worker.
 The **Kani proofs** check requires a complete successful run. Missing,
 repeated or unexpected harnesses fail the check. A successful GitHub job
 summarizes how many requirements have direct, partial or no linked evidence.
 With Kani 0.69.0 installed, run the same suite locally with `bash scripts/verify.sh` from the repository root.
+
+To reproduce the parallel response check locally, run
+`kani proofs/response.rs --output-format terse --jobs 2`.
 
 To run individual proofs, use the following commands.
 
