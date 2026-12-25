@@ -30,7 +30,7 @@ Unlinked harnesses can check additional implementation invariants.
 | NAM-R01 | Partial | every_name_token decodes_maximum_label | All token widths, selected complete names. |
 | NAM-R02 | Partial | label_and_name_limits encodes_maximum_label decodes_maximum_label | Length arithmetic and one maximum label, not arbitrary compositions. |
 | NAM-R03 | Partial | expands_binary_suffix active_question_cycle flight_key_identity folded_cache_bytes | Selected binary labels, single-octet equality and all expanded lengths for hash input. |
-| NAM-R04 | Partial | pointer_targets_strictly_decrease pointer_encoding_is_lossless rejects_a_label_pointer_cycle compresses_an_entire_name | Pointer arithmetic and bounded layouts. |
+| NAM-R04 | Partial | pointer_targets_strictly_decrease pointer_encoding_is_lossless rejects_a_label_pointer_cycle compresses_an_entire_name nested_pointers_terminate | In a 20-byte packet, parse_name follows two fixed jumps and checks every 14-bit third target (unwind 5). [Regression](../tests/names.rs) covers an 8,187-pointer chain and a cycle. Arbitrary chains remain unproved. |
 | NAM-R05 | Partial | expands_binary_suffix compresses_an_entire_name | Two concrete layouts with arbitrary label octets. |
 
 ## [Messages and SRV](dns-message.md) and [DNAME](dname.md)
