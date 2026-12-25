@@ -56,7 +56,8 @@ fn retained_names() {
             && wire[2] == label[1]
             && wire[3] == 0
     };
-    let n = NameRef::from(&name);
+    let wire = [2, label[0], label[1], 0];
+    let n = NameRef::from(&name).with_checked_wire(&wire);
     let ns = Rdata::Ns(n);
     let cname = Rdata::Cname(n);
     let ptr = Rdata::Ptr(n);
@@ -90,9 +91,11 @@ fn retained_soa() {
     let m = Name::from_labels([&[a][..]]).unwrap();
     let r = Name::from_labels([&[b][..]]).unwrap();
     let [serial, refresh, retry, expire, minimum]: [u32; 5] = kani::any();
+    let m_wire = [1, a, 0];
+    let r_wire = [1, b, 0];
     let data = Rdata::Soa(Soa {
-        mname: (&m).into(),
-        rname: (&r).into(),
+        mname: NameRef::from(&m).with_checked_wire(&m_wire),
+        rname: NameRef::from(&r).with_checked_wire(&r_wire),
         serial,
         refresh,
         retry,

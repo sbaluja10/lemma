@@ -69,11 +69,12 @@ fn retained_srv() {
     let [p, w, n]: [u16; 3] = kani::any();
     let byte: u8 = kani::any();
     let name = Name::from_labels([&[byte][..]]).unwrap();
+    let wire = [1, byte, 0];
     let data = Rdata::Srv {
         priority: p,
         weight: w,
         port: n,
-        target: (&name).into(),
+        target: NameRef::from(&name).with_checked_wire(&wire),
     };
     assert_eq!(data.kind(), 33);
     let answer::Value::Srv {
@@ -97,15 +98,17 @@ fn literal_srv_output() {
     let label: u8 = kani::any();
     let name = Name::from_labels([&[label][..]]).unwrap();
     let [priority, weight, port]: [u16; 3] = kani::any();
+    let wire = [1, label, 0];
+    let n = NameRef::from(&name).with_checked_wire(&wire);
     let record = Record {
-        owner: (&name).into(),
+        owner: n,
         class: 1,
         ttl: 60,
         data: Rdata::Srv {
             priority,
             weight,
             port,
-            target: (&name).into(),
+            target: n,
         },
     };
     let mut out = [0xa5; 35];

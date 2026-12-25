@@ -8,14 +8,16 @@ fn owner_compression_is_byte_exact() {
     let second: [u8; 1] = kani::any();
     let host = Name::from_labels([first.as_slice()]).unwrap();
     let owner = Name::from_labels([second.as_slice()]).unwrap();
+    let host_wire = [1, first[0], 0];
+    let owner_wire = [1, second[0], 0];
     let q = Question {
-        name: (&host).into(),
+        name: NameRef::from(&host).with_checked_wire(&host_wire),
         qtype: 1,
         qclass: 1,
     };
     let address: [u8; 4] = kani::any();
     let answer = Record {
-        owner: (&owner).into(),
+        owner: NameRef::from(&owner).with_checked_wire(&owner_wire),
         class: 1,
         ttl: 60,
         data: Rdata::A(&address),
