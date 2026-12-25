@@ -73,7 +73,7 @@ Unlinked harnesses can check additional implementation invariants.
 | --- | --- | --- | --- |
 | CAC-R01 | Partial | flight_key_identity folded_cache_bytes single_bucket_scope paired_bucket_eviction | Full-length name hashing, single-label equality, name-wide and one- or two-type lookup. Excludes map lookup and promotion. |
 | CAC-R02 | Partial | freshness_and_deadline joined_lookup_deadline | All ordered ticks represented as u64. No clock or locking proof. |
-| CAC-R03 | Partial | flight_key_identity bounded_admission joined_lookup_deadline | A matching flight takes priority on a miss. Excludes map mutation, wake-ups and concurrent schedules. |
+| CAC-R03 | Partial | flight_key_identity bounded_admission joined_lookup_deadline | Kani checks admission and follower decisions, excluding map mutation, wake-ups and scheduling. The [cache regression](dns-cache.md#verification) exercises four followers and at most one retry generation with real threads. |
 | CAC-R04 | Partial | cache_scope_and_failure_lifetime consistent_publication dependency_admission single_bucket_scope | Scope, publication and bounded admission before map mutation. |
 | CAC-R05 | Partial | cache_scope_and_failure_lifetime finite_failure_lifetime freshness_and_deadline consistent_publication | Error lifetimes, freshness and late failure admission. Excludes storage under contention. |
 | CAC-R06 | Partial | zone_outage_requires_all_failures ds_stays_on_parent_side route_publication apex_glue_selection | Outage trigger, DS eligibility, expiry and replacement policy. Excludes actual map mutation and concurrent recovery. |
