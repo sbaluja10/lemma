@@ -191,3 +191,65 @@ isolated counter cannot establish END-01 or QRY-05.
 In isolated copies, remove a debit, reset a parent counter, bypass a
 fallback permit, allow a fourth attempt and extend a deadline. Require
 each change to fail its corresponding check.
+
+## Shared query accounting
+
+[RES-05](recursive-resolution.md) and QRY-05 use two independent balances.
+The scheduler charges a step even on replay. The network ledger charges
+one permit per DNS message, so a single exchange can spend several permits.
+
+For an initial query allowance Q, let R be the remaining allowance and P
+the number of permits issued. At entry R = Q and P = 0. Each successful
+reservation decreases R by one and increases P by one. A denial changes
+neither. Dropping a permit or failing a send cannot refund it. Thus
+R + P = Q, with the sum taken as mathematical integers. A send needs a
+single-use permit. At R = 0 the transport can still be called but cannot
+obtain another permit. The last paid permit remains usable until its deadline.
+
+### Call sites and assumptions
+
+- [Resolver::resolve](../src/resolver.rs) creates one set of limits inside
+  the cache-miss closure. A top-level hit or follower supplies no credit.
+  The driver keeps the work counter. Only the network half enters
+  [Work](../src/resolver/work.rs).
+- Every Enter, Poll and Resume goes through `WorkBudget::run`.
+  `Resolver::enter` has a shared path reference and a copied deadline.
+  Local answers, dependency cache hits and rejected entries need no sends.
+- In `Resolver::poll`, a known minimisation hint advances without a query.
+  The inline and overflow attempt slots both feed `Dispatch::run`. Only a
+  fresh slot passes the ledger to `Resolver::request`. A duplicate skips
+  or replays a probe under the same authority. No transport is called.
+- `request` borrows that ledger in `NetworkLimits::begin`. Both built-in
+  [transports](../src/transport.rs) issue a UDP permit before binding and
+  a new TCP permit on matched truncation. A plain retry after EDNS
+  rejection calls the same attempt routine on the original ledger.
+  The debit occurs in [QueryLedger::reserve](../src/limits/query.rs).
+  The callback may fail or send nothing. Custom transports must obey
+  the one-message-per-permit contract.
+- Referrals and retries stay in the same walk. CNAME and DNAME redirects
+  use `Waiting::Alias`. NS A and AAAA dependencies use `Waiting::Address`.
+  Both go through `Work::suspend` and `Work::resume`. Only the
+  [path](../src/machine.rs) changes. No suspended frame stores either budget.
+  Success and error restore the parent before deciding whether to
+  propagate the result or poll again. This separation applies at every
+  admitted depth and does not depend on the contents of older frames.
+
+### Machine-checked boundary
+
+[Shared-work harnesses](../proofs/shared_work.rs) use a frozen clock,
+a one-message UDP callback, fixed fresh keys and zero retries.
+`shared_work_base` (unwind 3) checks all 16-bit initial query balances.
+`dispatch_preserves_shared_balance` (unwind 5) ranges over every initial
+and remaining pair with R ≤ Q, represents prior charges by Q − R and
+starts with an empty retry table. It checks a success or failure, then a
+repeat of the same slot. `nested_spend_survives_resume` (unwind 5) checks
+one legal alias and NS stack, a successful or failed child and another
+request by the restored caller at every starting balance.
+
+[Work steps](../proofs/limits_work.rs) and
+[permit windows](../proofs/limits_query.rs) are checked separately by
+`budget_is_monotone` and `dispatch_budget_and_window`. The argument
+connecting call sites is a source audit. Kani does not explore arbitrary
+stacks, existing retry tables, hash maps, sockets or the complete driver.
+The [runtime regression](../tests/recursive.rs) supplies the actual
+alias and address traversal, including fallback after a failed child.
