@@ -1,8 +1,6 @@
 name: PR metadata
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
+  # Kani events drive labels from trusted main, including for fork PRs.
   workflow_run:
     workflows: [Kani]
     types: [requested, in_progress, completed]
@@ -18,7 +16,6 @@ permissions:
 jobs:
   update:
     if: >-
-      github.event_name == 'pull_request_target' ||
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
       (github.event.issue.pull_request && startsWith(github.event.comment.body, '/reviewed '))
     runs-on: ubuntu-latest

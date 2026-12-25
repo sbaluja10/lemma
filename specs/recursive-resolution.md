@@ -42,6 +42,11 @@ The transport owns transaction matching. The resolver owns DNS semantics.
 - RES-05 — Share work, query and retry limits and one deadline across the
   lookup, including nameserver address discovery. Reject
   circular dependencies and bound nesting (RFC 1035 §§7.1–7.2).
+  Local policy caps the first exchange on each new delegation (including
+  roots) at 300 ms when a distinct untried address is queued and at least
+  two query permits remain. The configured timeout and overall deadline
+  still apply. Fallback may consume additional permits. RFC 1035 §7.2
+  leaves the specific timeout to the resolver.
   See [resolution limits](resolution-limits.md) for the accounting rules.
 
 - RES-06 — Reject types 0 and 65535, obsolete mailbox questions (3, 4,
@@ -117,6 +122,12 @@ Running a public recursive service requires additional protections.
 
 [Resolution harnesses](../proofs/resolution.rs) check the following.
 
+- RES-05 — `first_attempt_limit` checks the cap given candidate availability.
+  `first_attempt_backoff` tests activation, duplicate addresses and limits.
+  `shared_dependency_budget` checks three parent, child and resumed parent
+  reservations against a single query ledger. It excludes driver wiring
+  and I/O. `glueless_dependency_spends_the_parent_budget` tests the actual
+  exchange history for budgets one through three.
 - RES-05 — [Dispatch](../proofs/limits_query.rs) checks an arbitrary
   16-bit query budget and representable attempt and remaining durations.
   Zero attempt duration is invalid. Zero lifetime or zero permits prevent

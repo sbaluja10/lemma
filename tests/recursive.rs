@@ -239,6 +239,46 @@ fn cycle_and_shared_budget() {
 }
 
 #[test]
+fn glueless_dependency_spends_the_parent_budget() {
+    let host = name("host.test");
+    let ns = name("ns.other");
+    let path = [
+        (ROOT.into(), host.clone(), 1),
+        (ROOT.into(), ns.clone(), 1),
+        (CHILD.into(), host.clone(), 1),
+    ];
+    for budget in 1..=3 {
+        let (resolver, history) = setup(
+            |server, q, ty| {
+                if server == IpAddr::from(CHILD) {
+                    address(q, &OTHER)
+                } else if *q == ns {
+                    address(q, &CHILD)
+                } else {
+                    reply(
+                        q,
+                        ty,
+                        false,
+                        0,
+                        &[],
+                        &[rr(&name("test"), Rdata::Ns((&ns).into()))],
+                        &[],
+                    )
+                }
+            },
+            budget,
+        );
+        let result = resolver.resolve(&host, 1);
+        assert_eq!(*history.lock().unwrap(), path[..usize::from(budget)]);
+        if budget < 3 {
+            assert_eq!(result.unwrap_err(), ResolveError::Budget);
+        } else {
+            assert_eq!(result.unwrap().addresses().next(), Some(OTHER.into()));
+        }
+    }
+}
+
+#[test]
 fn negatives_need_authority_and_expiry() {
     for (code, status) in [(0, Status::NoData), (3, Status::NxDomain)] {
         let (resolver, history) = setup(
@@ -2052,5 +2092,51 @@ fn address_resumption_uses_the_original_work_balance() {
             assert_eq!(result.unwrap().status, Status::Positive);
         }
         assert_eq!(history.lock().unwrap().len(), usize::from(units - 4));
+    }
+}
+
+#[test]
+fn first_attempt_backoff() {
+    struct Silent(Arc<Mutex<Vec<Instant>>>);
+    impl Exchange for Silent {
+        fn exchange(
+            &self,
+            attempt: &mut lemma::transport::Attempt<'_>,
+        ) -> Result<Vec<u8>, lemma::transport::ExchangeError> {
+            let deadline = attempt.end();
+            attempt
+                .issue(lemma::transport::Protocol::Udp)?
+                .send(|_, _, _, _, _| {
+                    self.0.lock().unwrap().push(deadline);
+                    Err(io::ErrorKind::TimedOut.into())
+                })
+        }
+    }
+    for (roots, budget, cap, expected) in [
+        (vec![ROOT, OTHER], 2, 900, vec![300, 900]),
+        (vec![ROOT, ROOT], 2, 900, vec![900]),
+        (vec![ROOT], 2, 900, vec![900]),
+        (vec![ROOT, OTHER], 1, 900, vec![900]),
+        (vec![ROOT, OTHER], 2, 120, vec![120, 120]),
+    ] {
+        let deadlines = Arc::new(Mutex::new(Vec::new()));
+        let config = Config {
+            roots: roots.into_iter().map(IpAddr::from).collect(),
+            max_queries: budget,
+            attempt_timeout: Duration::from_millis(cap),
+            ..Config::default()
+        };
+        let resolver = Resolver::new(config, Silent(deadlines.clone()));
+        let start = Instant::now();
+        assert!(resolver
+            .resolve(&Name::from_ascii("example.org").unwrap(), 1)
+            .is_err());
+        let end = Instant::now();
+        let observed = deadlines.lock().unwrap();
+        assert_eq!(observed.len(), expected.len());
+        for (&deadline, ms) in observed.iter().zip(expected) {
+            let window = Duration::from_millis(ms);
+            assert!((start + window..=end + window).contains(&deadline));
+        }
     }
 }

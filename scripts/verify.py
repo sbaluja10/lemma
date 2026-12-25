@@ -1,6 +1,9 @@
 """Run Kani and publish scope counts only after a complete successful run."""
 
 from concurrent.futures import ThreadPoolExecutor
+import argparse
+import json
+from collections import Counter
 import os
 from pathlib import Path
 import subprocess
@@ -30,7 +33,32 @@ def verify(filename):
         return []
 
 
-def run_suite(rules, harnesses, workers):
+# Balance by elapsed proof time from Actions run 51672053034. Each runner
+# processes one file at a time. New files automatically enter "other".
+GROUPS = {
+    "writer": ("rdata_writer.rs",),
+    "transport": ("transport.rs",),
+    "response": ("response.rs",),
+    "answers": ("answer.rs", "referral.rs"),
+    "names": ("compression.rs", "minimise.rs", "name.rs"),
+    "records": ("records.rs", "encoding.rs", "rdata.rs"),
+    "resolution": ("resolution.rs", "iteration.rs", "special.rs"),
+}
+
+
+def partition(harnesses):
+    files = set(harnesses.values())
+    groups = {}
+    for group, members in GROUPS.items():
+        for filename in members:
+            files.remove(filename)  # Reject stale or duplicate assignments.
+        groups[group] = members
+    if files:
+        groups["other"] = sorted(files)
+    return groups
+
+
+def run_files(harnesses, workers):
     files = sorted(set(harnesses.values()))
     results = {file: verify(file) for file in files if file in SERIAL}
     parallel = [file for file in files if file not in SERIAL]
@@ -43,13 +71,36 @@ def run_suite(rules, harnesses, workers):
             if name in completed:
                 raise ValueError(f"Repeated verification of {name}")
             completed[name] = file
-    return measured(rules, harnesses, completed)
+    if completed != harnesses:
+        raise ValueError(f"Incomplete proof run: {set(completed.items()) ^ set(harnesses.items())}")
+    return completed
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--plan", action="store_true")
+    mode.add_argument("--shard")
+    args = parser.parse_args()
     rules, harnesses = inventory()
+    if args.plan:
+        if path := os.getenv("GITHUB_STEP_SUMMARY"):
+            counts = Counter(row["scope"] for row in rules.values())
+            with Path(path).open("a") as output:
+                output.write(f"Index only: {len(harnesses)} harnesses, {len(rules)} requirements "
+                             f"({counts['Direct']} direct, {counts['Partial']} partial, "
+                             f"{counts['Open']} open). These grades describe proof scope, "
+                             "not overall correctness or proof completion.\n")
+        print(json.dumps(list(partition(harnesses))))
+        return
+    if args.shard is not None:
+        files = partition(harnesses)[args.shard]
+        expected = {name: f for name, f in harnesses.items() if f in files}
+        run_files(expected, 1)
+        print(f"Shard {args.shard} passed {len(expected)} harnesses")
+        return
     workers = 2 if os.getenv("GITHUB_ACTIONS") == "true" else 1
-    evidence = run_suite(rules, harnesses, workers)
+    evidence = measured(rules, harnesses, run_files(harnesses, workers))
     summary = (
         f"### Kani passed all {len(harnesses)} harnesses\n\n"
         f"Of {evidence['total']} indexed requirements, {evidence['direct']} have direct "

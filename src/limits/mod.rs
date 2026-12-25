@@ -59,7 +59,6 @@ impl<T: Copy + Ord> ResolutionLimits<T> {
     }
 }
 impl<T: Copy + Ord> NetworkLimits<T> {
-    #[cfg(kani)]
     pub(crate) fn remaining_queries(&self) -> u16 {
         self.ledger.remaining_queries()
     }
@@ -109,6 +108,9 @@ impl<'a, C: Clock> Attempt<'a, C> {
     }
     pub fn question(&self) -> (&'a Name, u16) {
         (self.name, self.qtype)
+    }
+    pub(crate) fn cap(&mut self, end: C::Tick) {
+        self.end = self.end.min(end);
     }
     pub fn end(&self) -> C::Tick {
         self.end

@@ -12,6 +12,7 @@ use std::net::IpAddr;
 #[derive(Clone)]
 pub(crate) struct Delegation<T> {
     pub zone: Name,
+    pub attempted: bool,
     pub servers: Vec<IpAddr>,
     pub external: Vec<(Name, u16)>,
     pub reachability: Reachability,
@@ -27,6 +28,7 @@ impl<T> Delegation<T> {
     fn initial(zone: Name, servers: Vec<IpAddr>) -> Self {
         Self {
             zone,
+            attempted: false,
             servers,
             external: Vec::new(),
             reachability: Reachability::default(),
@@ -84,6 +86,10 @@ impl<T: Copy + Ord> Walk<T> {
             parents: Vec::new(),
             last: ResolveError::NoNameserver,
         }
+    }
+
+    pub fn mark_attempted(&mut self) {
+        self.cut.attempted = true;
     }
 
     pub fn cut(&self) -> &Delegation<T> {

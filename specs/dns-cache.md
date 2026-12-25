@@ -10,7 +10,7 @@ top-level calls wait for capacity or join a pending lookup.
 | --- | --- | --- |
 | CAC-R01 | Match QNAME and QTYPE within class IN, except for direct NXDOMAIN. Use Name equality and hashing, which fold only ASCII letters. | [RFC 1035 §4.1.2](https://www.rfc-editor.org/rfc/rfc1035#section-4.1.2), [RFC 4343 §3](https://www.rfc-editor.org/rfc/rfc4343#section-3) |
 | CAC-R02 | Reuse only before expiry. A zero TTL permits use in the originating transaction only. Hits leave the original expiry unchanged. | [RFC 1035 §3.2.1](https://www.rfc-editor.org/rfc/rfc1035#section-3.2.1), [RFC 2181 §8](https://www.rfc-editor.org/rfc/rfc2181#section-8) |
-| CAC-R03 | Combine outstanding requests for the same question. | [RFC 9520 §1.2](https://www.rfc-editor.org/rfc/rfc9520#section-1.2) |
+| CAC-R03 | With nonzero capacity, join matching outstanding top-level lookups on a cache miss. | Local policy informed by [RFC 9520 §1.2](https://www.rfc-editor.org/rfc/rfc9520#section-1.2) |
 | CAC-R04 | Cache direct NXDOMAIN by QNAME within IN. Keep NODATA and results reached via aliases specific to the original question. | [RFC 2308 §5](https://www.rfc-editor.org/rfc/rfc2308#section-5) |
 | CAC-R05 | Suppress repeated queries for a cached resolution failure. Cache by question for one second, with a hard upper bound of five minutes. | [RFC 9520 §3.2](https://www.rfc-editor.org/rfc/rfc9520#section-3.2) |
 | CAC-R06 | Suppress ancestor retries for a complete unresponsive delegation for one second. Keep fresh, more specific hints and parent-side DS lookups eligible. | [RFC 9520 §3.3](https://www.rfc-editor.org/rfc/rfc9520#section-3.3) and local policy |
@@ -110,6 +110,17 @@ current tick and follower deadline yields exactly one of timeout, reuse
 or retry. An uncached error can reach followers only when a leader
 completed and the follower still has time. These checks assume an
 ordered clock and consistent counts.
+
+For CAC-R03, `followers_share_success_or_error_and_retry_after_panic_or_zero_ttl`
+exercises `Cache::get_or_resolve` with one slot and four followers on one
+IN question. Each leader waits until the map, leader and all expected
+followers hold the flight under the cache mutex. The test counts one
+resolution for success, cached failure or uncached error. After panic or
+zero TTL, exactly one follower retries and the other three join it.
+A subsequent lookup checks reuse or a fresh attempt after an uncached error.
+The test observes resolver callbacks, excluding network exchanges and
+other possible schedules. RFC 9520 §1.2 discusses joining as related work.
+Section 3.2 separately specifies failure caching (CAC-R05).
 
 [Resolver policy](../proofs/iteration.rs) checks direct NXDOMAIN scope
 for all statuses and alias flags, and the selected failure lifetime for

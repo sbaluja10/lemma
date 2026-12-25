@@ -379,6 +379,16 @@ impl<T: Exchange> Resolver<T> {
                 return Ok(Exit::Poll(walk, hint));
             }
         }
+        let alternative = !cut.attempted
+            && cut.servers.iter().any(|&ip| {
+                let candidate = (asked.clone(), ty, ip);
+                ip != server
+                    && !work
+                        .first
+                        .as_ref()
+                        .is_some_and(|(key, _)| key == &candidate)
+                    && !work.attempts.contains_key(&candidate)
+            });
         let key = (asked.clone(), ty, server);
         let slot = iteration::claim(&mut work.first, key, |key| match work.attempts.entry(key) {
             Entry::Occupied(entry) => Attempt::Repeated(entry.into_mut().as_ref()),
@@ -394,7 +404,8 @@ impl<T: Exchange> Resolver<T> {
                 Some(saved)
             }
             Attempt::Fresh(entry) => {
-                let step = self.request(&mut walk, server, asked, ty, &mut work.limits)?;
+                let step =
+                    self.request(&mut walk, server, asked, ty, &mut work.limits, alternative)?;
                 if let (Some(cache), Some((suffix, _)), Some(Step::Done(answer))) =
                     (&self.probes, &probe, &step)
                 {
@@ -456,10 +467,22 @@ impl<T: Exchange> Resolver<T> {
         asked: &Name,
         ty: u16,
         limits: &mut NetworkLimits<Instant>,
+        alternative: bool,
     ) -> Result<Option<Step>, ResolveError> {
         let address = SocketAddr::new(server, self.config.port);
+        let cap = iteration::attempt_limit(
+            self.config.attempt_timeout,
+            walk.cut().attempted,
+            alternative,
+            limits.remaining_queries(),
+        );
+        walk.mark_attempted();
+        let start = Instant::now();
         let mut attempt =
             limits.begin(&SystemClock, self.transport.endpoint(address), asked, ty)?;
+        if cap < self.config.attempt_timeout {
+            attempt.cap(start.checked_add(cap).ok_or(ResolveError::Timeout)?);
+        }
         let exchange = match self.transport.exchange(&mut attempt) {
             Ok(bytes) => Ok(bytes),
             Err(ExchangeError::Io(error)) if attempt.responded() => {
@@ -537,6 +560,7 @@ impl<T: Exchange> Resolver<T> {
                     zone: next.zone,
                     servers: next.servers,
                     external: next.external,
+                    attempted: false,
                     reachability: next.reachability,
                     progress: minimise::Progress::default(),
                     expires: Some(expires(next.ttl)),

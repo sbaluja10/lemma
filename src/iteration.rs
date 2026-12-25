@@ -59,7 +59,7 @@ pub(crate) fn name_wide(status: Status, followed_alias: bool) -> bool {
     status == Status::NxDomain && !followed_alias
 }
 
-/// RFC 1035 §7.2. Check the active path before entering a dependency.
+/// Check the active path before entering a dependency.
 /// Another question type for this name is a distinct dependency.
 pub(crate) fn admit<'a, N: Eq + 'a>(
     mut active: impl ExactSizeIterator<Item = (&'a N, u16)>,
@@ -193,5 +193,19 @@ pub(crate) fn claim<'a, K: Eq, V>(
         None => Attempt::Fresh(&mut first.insert((key, None)).1),
         Some((stored, value)) if *stored == key => Attempt::Repeated(value.as_ref()),
         Some(_) => overflow(key),
+    }
+}
+
+/// Give a queued alternative a chance before spending the full timeout.
+pub(crate) fn attempt_limit(
+    maximum: Duration,
+    attempted: bool,
+    alternative: bool,
+    remaining: u16,
+) -> Duration {
+    if !attempted && alternative && remaining > 1 {
+        maximum.min(Duration::from_millis(300))
+    } else {
+        maximum
     }
 }

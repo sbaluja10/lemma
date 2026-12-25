@@ -1,17 +1,97 @@
 name: Kani
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: kani-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  proofs:
-    name: Kani proofs
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.inventory.outputs.shards }}
+      skip: ${{ steps.changes.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate inventory and shard assignments
+        id: inventory
+        run: |
+          python3 scripts/test_verify.py
+          python3 .github/test_pr.py
+          python3 scripts/evidence.py
+          shards=$(python3 scripts/verify.py --plan)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+      - name: Detect documentation and PR metadata changes
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          # Compare the PR merge tree with its base, or the full push with its previous tip.
+          if [[ "$BASE" == 0000000000000000000000000000000000000000 ]]; then
+            BASE=$(git merge-base origin/main HEAD) || exit 0
+          fi
+          # Missing history, empty diffs and unknown paths all select full proofs.
+          paths="$RUNNER_TEMP/kani-paths"
+          git diff --no-renames --name-only -z "$BASE" HEAD -- > "$paths" || exit 0
+          [[ -s "$paths" ]] || exit 0
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              *.md|.github/workflows/pr.yml|.github/pr.py|.github/test_pr.py) ;;
+              *) exit 0 ;;
+            esac
+          done < "$paths"
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+
+  shard:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.shards) }}
+    name: Verify ${{ matrix.group }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: model-checking/kani-github-action@v1
+        env:
+          PROOF_GROUP: ${{ matrix.group }}
         with:
           kani-version: '0.69.0'
-          command: bash scripts/verify.sh
+          command: python3 scripts/verify.py --shard "$PROOF_GROUP"
+
+  proofs:
+    # Keep the required PR check distinct from a push with a smaller diff.
+    name: ${{ github.event_name == 'pull_request' && 'Kani proofs' || 'Kani proofs (push)' }}
+    needs: [plan, shard]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all scheduled proofs
+        env:
+          PLAN: ${{ needs.plan.result }}
+          SKIP: ${{ needs.plan.outputs.skip }}
+          SHARDS: ${{ needs.shard.result }}
+        run: |
+          [[ "$PLAN" == success ]] || exit 1
+          if [[ "$SKIP" == true ]]; then
+            [[ "$SHARDS" == skipped ]] || exit 1
+            echo "Documentation or PR metadata only. Index checked, proofs skipped." >> "$GITHUB_STEP_SUMMARY"
+          else
+            [[ "$SHARDS" == success ]] || exit 1
+            echo "All scheduled Kani proof groups passed." >> "$GITHUB_STEP_SUMMARY"
+          fi

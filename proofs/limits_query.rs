@@ -137,7 +137,10 @@ fn fallback_permit() {
     let queries = if kani::any() { 1 } else { 2 };
     let mut limits = ResolutionLimits::new(1, queries, 0, deadline).unwrap();
     let server = SocketAddr::from(([192, 0, 2, 1], 53));
-    let mut attempt = limits.network.begin(&clock, server, &Name::ROOT, 1).unwrap();
+    let mut attempt = limits
+        .network
+        .begin(&clock, server, &Name::ROOT, 1)
+        .unwrap();
     attempt
         .issue(Protocol::Udp)
         .unwrap()
@@ -207,4 +210,27 @@ fn dispatch_budget_and_window() {
     } else {
         assert_eq!(result.unwrap(), value)
     }
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn shared_dependency_budget() {
+    let initial: u16 = kani::any();
+    let mut ledger = QueryLedger::new(initial, RetryTable::new(0).unwrap());
+    // Parent, dependent address query, resumed parent at a new endpoint.
+    // A failed send cannot refund an issued reservation.
+    for (i, (ty, host)) in [(28, 1), (1, 1), (28, 2)].iter().copied().enumerate() {
+        let result = ledger.reserve(RetryKey {
+            name: &Name::ROOT,
+            qtype: ty,
+            ip: [192, 0, 2, host].into(),
+            protocol: Protocol::Udp,
+        });
+        if i < usize::from(initial) {
+            assert!(result.is_ok());
+        } else {
+            assert_eq!(result, Err(Denied::Queries));
+        }
+    }
+    assert_eq!(ledger.remaining_queries(), initial.saturating_sub(3));
 }

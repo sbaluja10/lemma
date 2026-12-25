@@ -199,6 +199,13 @@ reviewed scope, its Kani assertions and any remaining gap. Run
 `python3 scripts/evidence.py` for a fast check of the mapping. This
 command runs no proofs. The same check precedes the CI proof run.
 
+CI splits proof files across runners. Use `python3 scripts/verify.py --plan`
+to list groups and `python3 scripts/verify.py --shard names` to repeat one.
+Each group must verify its exact harness inventory. New files enter the
+`other` group. Use `bash scripts/verify.sh` for a complete local run.
+Only Markdown and the PR metadata workflow, script and tests can skip
+proofs. Changes to the Kani workflow itself run the full suite.
+
 A complete local coverage run checks every harness against the index.
 The JSON report lists direct, partial and open rules separately and
 includes the verified harness names, Kani and Rust versions, and a fingerprint of
@@ -232,3 +239,107 @@ The [resolver benchmarks](benchmarks/resolvers.md) compare Lemma with
 Hickory Recursor across one and three delegations. A separate loopback
 suite adds libunbound for address, alias, negative and cached lookups.
 Each run records latency and upstream query counts.
+
+## Claiming an issue
+
+Comment `claimed` on its own line with no other text. Capitalisation and
+surrounding whitespace are ignored. Edit or delete your comment to release
+the issue. It stays claimed while any matching comment remains. Labels
+indicate interest and do not grant exclusive ownership or assign anyone.
+
+## Sandbox egress decisions
+
+Compile a policy once and install it for a trusted sandbox ID. A wildcard
+covers the apex and all subdomains. Missing IDs deny by default.
+
+```rust
+use lemma::egress::{Egress, Policy};
+use std::sync::Arc;
+
+let table = Egress::default();
+let policy = Policy::compile(&["*.example.org", "192.0.2.0/24"])?;
+table.set(42, Arc::new(policy));
+assert!(table.allows_domain(42, "api.example.org"));
+table.remove(42);
+assert!(!table.allows_domain(42, "api.example.org"));
+# Ok::<(), lemma::egress::InvalidRule>(())
+```
+
+Call `set` again to replace a policy. The host must enforce decisions and
+manage existing connections. See [policy semantics](specs/egress.md).
+Run `cargo run --release --example egress_bench` for lookup and update timings.
+
+### Enforcing a named TCP connection
+
+Use `table.connect_tcp(id, host, endpoint, timeout)` in a trusted host dialer.
+The host resolves the name, selects a permitted port and supplies a pinned
+`SocketAddr`. Never trust a guest-provided name/IP pair. Both name and IP
+must be allowed together. Bind TLS and HTTP to the same name and recheck
+redirects. The host must prevent direct guest bypass and manage revocation.
+
+Run `cargo run --release --example egress_http` for a loopback HTTP comparison.
+For a VM, run the example with `--serve` on an isolated test network only
+(it listens on all IPv4 interfaces on port 18080 and expects the exact test
+request). Pass the VM's `IP:18080` to the client example. It prints CSV for
+2,000 alternating-order pairs after 100 warmup pairs, with 100,000 policies.
+There is a 2 ms pause before each pair. Each timing spans a fresh TCP dial through reading the full fixed response.
+DNS, TLS, connection reuse and socket teardown are excluded.
+
+### Attributing failures
+
+Create an attempt per request in the trusted host. For an already resolved
+endpoint call `attempt.connect(host, endpoint, timeout)`. Otherwise supply
+a trusted resolver with its own deadline. The example below uses a fixed
+answer and shows how to pass a parsed status from an HTTP client.
+
+```rust,no_run
+use lemma::egress::{Egress, Failure, UpstreamStage};
+use std::{io::Write, time::Duration};
+fn fetch(table: &Egress, id: u64, read_status: impl FnOnce(&mut std::net::TcpStream) -> std::io::Result<u16>) -> Result<(), Failure> {
+    let attempt = table.attempt(id);
+    let timeout = Duration::from_secs(2);
+    let mut socket = attempt.resolve_and_connect("api.example.org", 80, timeout,
+        |_| Ok([192, 0, 2, 1].into()))?;
+    attempt.upstream(UpstreamStage::Configure, socket.set_write_timeout(Some(timeout)))?;
+    attempt.upstream(UpstreamStage::Configure, socket.set_read_timeout(Some(timeout)))?;
+    attempt.upstream(UpstreamStage::Write,
+        socket.write_all(b"GET / HTTP/1.1\r\nHost: api.example.org\r\nConnection: close\r\n\r\n"))?;
+    let status = attempt.upstream(UpstreamStage::Read, read_status(&mut socket))?;
+    attempt.http_status(status)
+}
+```
+
+The caller receives a typed failure with sandbox ID, cumulative elapsed time,
+stage and optional OS code. No address, name, payload or error text is stored.
+Keep sandbox IDs in access-controlled logs. Aggregate by failure kind for
+metrics. Resolution errors describe the callback, and timeouts identify the
+failed step without assigning a network root cause. The host supplies HTTP
+status and TLS observations. Lemma does not decrypt traffic or export events.
+
+### Diagnosing incidents
+
+Use one `Diagnoser` per isolated fleet on a telemetry worker. Feed one final
+outcome per attempt in arrival order, including successes. Assign stable
+opaque IDs for hosts and destinations (same service, port and protocol).
+Keep sandbox IDs unique throughout the window. Do not sample away successes.
+
+```rust
+use lemma::{diagnosis::Diagnoser, egress::Failure};
+use std::time::Duration;
+let mut monitor = Diagnoser::new(Duration::from_secs(10), 4096);
+let mut observe = |host, destination, sandbox, outcome: Result<(), Failure>| {
+    match outcome {
+        Ok(()) => monitor.success(host, destination, sandbox),
+        Err(failure) => {
+            let report = monitor.diagnose(host, destination, failure);
+            eprintln!("{:?} {}", report.finding, report.next_check());
+        }
+    }
+};
+observe(1, 2, 3, Ok(()));
+```
+
+Run `cargo run --example diagnose` to replay two local VM failures. The
+10-second window and 4,096-event capacity are example settings. Size for
+peak completion rate times window length. Failure analysis scans the retained
+events. See [inference rules and limits](specs/egress.md#incident-correlation).

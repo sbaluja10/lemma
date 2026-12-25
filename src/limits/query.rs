@@ -24,7 +24,6 @@ impl QueryLedger {
         Ok(())
     }
 
-    #[cfg(kani)]
     pub(crate) fn remaining_queries(&self) -> u16 {
         self.remaining
     }
