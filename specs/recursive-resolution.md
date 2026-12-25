@@ -41,7 +41,10 @@ The transport owns transaction matching. The resolver owns DNS semantics.
   an answer or identify the zone of a reply without an SOA.
 - RES-05 — Charge every attempted exchange, including those to find name
   server addresses, to the same work budget and total deadline. Reject
-  circular dependencies and bound nesting (RFC 1035 §7.2).
+  circular dependencies and bound nesting. RFC 1035 §7.1 recommends a
+  per-request work counter and smaller counters for parallel subrequests.
+  Section 7.2 describes resolving server addresses. Lemma runs dependencies
+  synchronously. Counting exchanges and sharing one deadline are local policy.
 
 - RES-06 — Reject types 0 and 65535, obsolete mailbox questions (3, 4,
   7–9, 14), OPT (41) and meta-queries (249–255) before any exchange.
@@ -120,8 +123,17 @@ Running a public recursive service requires additional protections.
   budget and every pair of representable attempt and remaining durations.
   A zero time window or exhausted budget prevents dispatch. Otherwise
   one exchange is charged, including on failure, with a window equal
-  to the smaller duration. The clock, work sharing across calls and
-  transport are outside this proof.
+  to the smaller duration.
+- RES-05 — `shared_dependency_budget` uses the resolver's `Work::new`,
+  `with_question` and `dispatch` for a parent attempt, one nested attempt
+  and a resumed parent attempt. For every initial 16-bit budget, at most
+  three calls reach the request callback. A failed child still spends
+  its charge. The harness uses fixed positive windows, two root questions
+  of different types, an opaque deadline and empty stand-ins for attempt
+  storage. It excludes clock sampling, cache and route decisions, recursive
+  call-site wiring and transport. The scripted
+  [glueless dependency test](../tests/recursive.rs) checks exact exchange
+  prefixes through the resolver with budgets of one, two and three.
 - RES-05 — The first-attempt proof checks two abstract keys and arbitrary
   optional replay tokens. A repeated first key returns the original token
   or a recorded failure without consulting the map. A distinct key

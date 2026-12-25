@@ -205,6 +205,46 @@ fn cycle_and_shared_budget() {
 }
 
 #[test]
+fn glueless_dependency_spends_the_parent_budget() {
+    let host = name("host.test");
+    let ns = name("ns.other");
+    let path = [
+        (ROOT.into(), host.clone(), 1),
+        (ROOT.into(), ns.clone(), 1),
+        (CHILD.into(), host.clone(), 1),
+    ];
+    for budget in 1..=3 {
+        let (resolver, history) = setup(
+            |server, q, ty| {
+                if server == IpAddr::from(CHILD) {
+                    address(q, &OTHER)
+                } else if *q == ns {
+                    address(q, &CHILD)
+                } else {
+                    reply(
+                        q,
+                        ty,
+                        false,
+                        0,
+                        &[],
+                        &[rr(&name("test"), Rdata::Ns((&ns).into()))],
+                        &[],
+                    )
+                }
+            },
+            budget,
+        );
+        let result = resolver.resolve(&host, 1);
+        assert_eq!(*history.lock().unwrap(), path[..usize::from(budget)]);
+        if budget < 3 {
+            assert_eq!(result.unwrap_err(), ResolveError::Budget);
+        } else {
+            assert_eq!(result.unwrap().addresses().next(), Some(OTHER.into()));
+        }
+    }
+}
+
+#[test]
 fn negatives_need_authority_and_expiry() {
     for (code, status) in [(0, Status::NoData), (3, Status::NxDomain)] {
         let (resolver, history) = setup(
