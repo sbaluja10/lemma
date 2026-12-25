@@ -33,6 +33,18 @@ class MetadataTests(unittest.TestCase):
             else:
                 self.assertTrue(api.call_args.args[0].endswith("ci%3A%20passed"))
 
+    @patch("pr.update")
+    @patch("pr.api")
+    def test_workflow_run_routes_only_matching_heads(self, api, update):
+        pulls = [{"number": 1, "head": {"sha": "old"}},
+                 {"number": 2, "head": {"sha": "current"}}]
+        api.return_value = pulls
+        for linked in [pulls, []]:
+            update.reset_mock()
+            pr.main({"workflow_run": {"head_sha": "current", "pull_requests": linked}})
+            update.assert_called_once_with(2)
+        api.assert_called_once_with("/pulls?base=main&state=open&per_page=100", pages=True)
+
     @patch("pr.api")
     def test_review(self, api):
         for sha, permission, allowed in [("old", "admin", False), ("abc", "read", False),

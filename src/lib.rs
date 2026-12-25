@@ -141,3 +141,9 @@ pub use answer::{Answer, Status, Value, ZoneInfo};
 pub use iteration::ResolveError;
 #[cfg(not(kani))]
 pub use resolver::{Config, Resolver};
+
+#[cfg(not(kani))]
+pub mod egress;
+
+#[cfg(not(kani))]
+pub mod diagnosis;

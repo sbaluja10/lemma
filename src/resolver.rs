@@ -102,15 +102,7 @@ type AttemptKey = (Name, u16, IpAddr);
 
 type Replay = Option<Box<ProbeResult<Step>>>;
 
-struct Work {
-    deadline: Instant,
-    remaining: u16,
-    active: Vec<(Name, u16)>,
-    // Failed attempts stay empty. Successful A probes can be replayed
-    // within this resolution, but only under the same authority.
-    first: Option<(AttemptKey, Replay)>,
-    attempts: HashMap<AttemptKey, Replay>,
-}
+type Work = iteration::Work<Instant, Option<(AttemptKey, Replay)>, HashMap<AttemptKey, Replay>>;
 
 #[derive(Clone)]
 struct Delegation {
@@ -166,13 +158,7 @@ impl<T: Exchange> Resolver<T> {
         }
         self.cache
             .get_or_resolve(name, qtype, deadline, ResolveError::Timeout, || {
-                let mut work = Work {
-                    deadline,
-                    remaining: self.config.max_exchanges,
-                    active: Vec::new(),
-                    first: None,
-                    attempts: HashMap::new(),
-                };
+                let mut work = Work::new(deadline, self.config.max_exchanges);
                 let answer = self.search(name, qtype, Purpose::Client, &mut work)?;
                 let expires = answer.expires;
                 Ok((answer, expires))
@@ -225,10 +211,8 @@ impl<T: Exchange> Resolver<T> {
                 return Ok(answer);
             }
         }
-        work.active.push((name.clone(), qtype));
-        let result = self.walk(name, qtype, purpose, work);
-        work.active.pop();
-        let answer = result?;
+        let answer =
+            work.with_question(name, qtype, |work| self.walk(name, qtype, purpose, work))?;
         if dependency {
             self.cache.retain_dependency(
                 name,

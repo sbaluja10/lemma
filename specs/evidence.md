@@ -30,7 +30,7 @@ Unlinked harnesses can check additional implementation invariants.
 | NAM-R01 | Partial | every_name_token decodes_maximum_label | All token widths, selected complete names. |
 | NAM-R02 | Partial | label_and_name_limits encodes_maximum_label decodes_maximum_label | Length arithmetic and one maximum label, not arbitrary compositions. |
 | NAM-R03 | Partial | expands_binary_suffix active_question_cycle flight_key_identity folded_cache_bytes | Selected binary labels, single-octet equality and all expanded lengths for hash input. |
-| NAM-R04 | Partial | pointer_targets_strictly_decrease pointer_encoding_is_lossless rejects_a_label_pointer_cycle compresses_an_entire_name | Pointer arithmetic and bounded layouts. |
+| NAM-R04 | Partial | pointer_targets_strictly_decrease pointer_encoding_is_lossless rejects_a_label_pointer_cycle compresses_an_entire_name nested_pointers_terminate | In a 20-byte packet, parse_name follows two fixed jumps and checks every 14-bit third target (unwind 5). [Regression](../tests/names.rs) covers an 8,187-pointer chain and a cycle. Arbitrary chains remain unproved. |
 | NAM-R05 | Partial | expands_binary_suffix compresses_an_entire_name | Two concrete layouts with arbitrary label octets. |
 
 ## [Messages and SRV](dns-message.md) and [DNAME](dname.md)
@@ -58,7 +58,7 @@ Unlinked harnesses can check additional implementation invariants.
 | RES-02 | Partial | exact_glue_for_a_sibling learned_ipv4_excludes_special_ranges learned_ipv6_is_global_unicast_only learned_address_admission distinct_servers_keep_their_order address_family_fallback apex_authority_selection apex_glue_selection full_address_set | One NS and IPv4 glue at a one-byte apex, one sibling shape and a full candidate list. Excludes arbitrary sections. |
 | RES-03 | Partial | authority_and_error_rules address_admission cname_redirect owner_and_question_must_match two_aliases_with_authority alias_with_unrequested_address address_octets retained_bytes retained_names retained_soa | Classifier fixtures and action table. Excludes arbitrary answer sections and traversal. |
 | RES-04 | Partial | lifetime_limits negative_with_soa unrelated_soa_and_wrong_type | All TTL pairs, root and single-label apex denials, selected unrelated SOAs. |
-| RES-05 | Partial | budget_is_monotone first_attempt_limit dispatch_budget_and_window active_question_cycle full_dependency_path first_attempt_identity | Attempt cap given candidate availability, request dispatch, entry checks and inline attempt identity. Excludes clock sampling, the shared work object and I/O. |
+| RES-05 | Partial | budget_is_monotone first_attempt_limit dispatch_budget_and_window shared_dependency_budget active_question_cycle full_dependency_path first_attempt_identity | Attempt cap given candidate availability, dispatch, entry checks, inline attempt identity and one nested Work scope with up to three attempts, including child failure. Abstract deadline and attempt storage. Excludes clock sampling, recursive wiring and I/O. |
 | RES-06 | Direct | question_type_partition | All 16-bit types at the admissibility predicate. |
 | RES-07 | Partial | stable_small_rrset address_set_lifetime | Equality patterns through eight values and TTL reduction for two A records. Excludes large-set hashing and cache publication. |
 | QM-01 | Partial | binary_labels_are_indivisible first_eligible_suffix original_or_probe_question | Suffix selection and route ordering. Excludes the route map. |
@@ -73,7 +73,7 @@ Unlinked harnesses can check additional implementation invariants.
 | --- | --- | --- | --- |
 | CAC-R01 | Partial | flight_key_identity folded_cache_bytes single_bucket_scope paired_bucket_eviction | Full-length name hashing, single-label equality, name-wide and one- or two-type lookup. Excludes map lookup and promotion. |
 | CAC-R02 | Partial | freshness_and_deadline joined_lookup_deadline | All ordered ticks represented as u64. No clock or locking proof. |
-| CAC-R03 | Partial | flight_key_identity bounded_admission joined_lookup_deadline | A matching flight takes priority on a miss. Excludes map mutation, wake-ups and concurrent schedules. |
+| CAC-R03 | Partial | flight_key_identity bounded_admission joined_lookup_deadline | Kani checks admission and follower decisions, excluding map mutation, wake-ups and scheduling. The [cache regression](dns-cache.md#verification) exercises four followers and at most one retry generation with real threads. |
 | CAC-R04 | Partial | cache_scope_and_failure_lifetime consistent_publication dependency_admission single_bucket_scope | Scope, publication and bounded admission before map mutation. |
 | CAC-R05 | Partial | cache_scope_and_failure_lifetime finite_failure_lifetime freshness_and_deadline consistent_publication | Error lifetimes, freshness and late failure admission. Excludes storage under contention. |
 | CAC-R06 | Partial | zone_outage_requires_all_failures ds_stays_on_parent_side route_publication apex_glue_selection | Outage trigger, DS eligibility, expiry and replacement policy. Excludes actual map mutation and concurrent recovery. |
@@ -98,3 +98,15 @@ Unlinked harnesses can check additional implementation invariants.
 | ED-02 | Partial | extended_code_and_fallback reject_named_opt option_framing | Placement and duplicate checks, options up to eight bytes. |
 | ED-03 | Partial | extended_code_and_fallback wire_address_with_opt | Code composition and wire admission of a root A reply with OPT. Excludes retry scheduling and cache mutation. |
 | ED-04 | Partial | extended_code_and_fallback one_legacy_retry | Fallback decision, attempt count and deadline preservation. Assumes the callback reports the decision correctly. |
+
+## [Sandbox destination policy](egress.md)
+
+| Rule | Scope | Kani harnesses | Boundary or gap |
+| --- | --- | --- | --- |
+| EGR-01 | Open | - | Default denial and invalid rule handling have regression tests only. |
+| EGR-02 | Open | - | Host syntax and wildcard matching have regression tests only. |
+| EGR-03 | Partial | egress_prefix_membership | All valid IPv4 and IPv6 prefix lengths and addresses. Excludes parsing, normalization, interval merging and search. |
+| EGR-04 | Open | - | Tests cover concurrent readers and replacement. No concurrency proof. |
+| EGR-05 | Open | - | Loopback integration test covers authorization and TCP dialing. No proof of locking or OS socket behavior. |
+| EGR-06 | Open | - | Tests cover denial before resolution, replacement during resolution, socket failures and HTTP status classification. No proof of host callbacks or diagnostics. |
+| EGR-07 | Open | - | Deterministic tests for diagnostic inference, stage isolation, expiry and eviction. No proof of causality or deployment-specific sampling. |
