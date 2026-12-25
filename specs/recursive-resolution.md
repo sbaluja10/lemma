@@ -260,8 +260,9 @@ correct result between stages.
 The [response classifier](../src/response.rs) consumes parsed sections and
 returns a completed answer, alias, referral candidate or retry. It supplies
 relative lifetimes. The resolver attaches a monotonic expiry and handles
-the next exchange. The [Kani harnesses](../proofs/response.rs) exercise
-the production classifier with these section shapes.
+the next exchange. The [response](../proofs/response.rs) and
+[negative answer](../proofs/negative.rs) harnesses exercise the production
+classifier with these section shapes.
 
 - RES-03. One root A answer with arbitrary IPv4 bytes, TTL, record class,
   echoed type and class, and header flags restricted to NOERROR. Acceptance

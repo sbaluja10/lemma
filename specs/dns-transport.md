@@ -50,7 +50,8 @@ authenticate its contents or establish authority for any records.
 
 ## Verification evidence
 
-The [Kani harnesses](../proofs/transport.rs) cover the following properties.
+The [query and question harnesses](../proofs/query_wire.rs) and
+[transport harnesses](../proofs/transport.rs) cover the following properties.
 
 - TR-R01, TR-R04. For all 1–255 byte strings as the expanded name, every
   ID and type, with or without EDNS, the entire outbound frame matches,
