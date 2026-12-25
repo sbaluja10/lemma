@@ -54,6 +54,20 @@ jobs:
           done < "$paths"
           echo "skip=true" >> "$GITHUB_OUTPUT"
 
+  library:
+    name: Library tests (Linux x86-64)
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - run: sh scripts/check-library.sh
+
   shard:
     needs: plan
     if: needs.plan.outputs.skip != 'true'
