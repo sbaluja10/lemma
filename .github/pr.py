@@ -84,8 +84,6 @@ def main(event):
         for pr in pulls:
             if pr["head"]["sha"] == run["head_sha"]:
                 update(pr["number"])
-    else:
-        update(event["number"])
 
 
 if __name__ == "__main__":

@@ -68,6 +68,7 @@ tokens and specific multi-step shapes. Run both with Kani 0.69.0.
 | NAM-P06 | NAM-R04–R05 | `expands_binary_suffix` checks two arbitrary one-byte labels, one in a prior suffix. The encoded field consumes four bytes and expands to five. |
 | NAM-P07 | NAM-D04 | `rejects_a_label_pointer_cycle` checks a pointer back to the start of its own one-byte label for every possible payload. |
 | NAM-P08 | NAM-R04–R05, NAM-D05 | `compresses_an_entire_name` checks a two-byte pointer to a previous single-byte label for every possible payload. |
+| NAM-P09 | NAM-R04, NAM-D04 | `nested_pointers_terminate` follows 18 → 16 → 14 in `parse_name`. Of all 14-bit targets at 14, only the root at 12 succeeds. At 13 the pointer straddles the segment boundary. |
 
 **Termination argument.** A label consumes at least two bytes from the
 current window. A pointer strictly reduces the segment start and restricts
