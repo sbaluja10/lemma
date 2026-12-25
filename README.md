@@ -176,6 +176,13 @@ reviewed scope, its Kani assertions and any remaining gap. Run
 `python3 scripts/evidence.py` for a fast check of the mapping. This
 command runs no proofs. The same check precedes the CI proof run.
 
+CI splits proof files across runners. Use `python3 scripts/verify.py --plan`
+to list groups and `python3 scripts/verify.py --shard names` to repeat one.
+Each group must verify its exact harness inventory. New files enter the
+`other` group. Use `bash scripts/verify.sh` for a complete local run.
+Only Markdown and the PR metadata workflow, script and tests can skip
+proofs. Changes to the Kani workflow itself run the full suite.
+
 A complete local coverage run checks every harness against the index.
 The JSON report lists direct, partial and open rules separately and
 includes the verified harness names, Kani and Rust versions, and a fingerprint of
