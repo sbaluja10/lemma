@@ -1,0 +1,37 @@
+"""Regression tests for the Kani matrix and per-runner accounting."""
+
+from collections import Counter
+import unittest
+from unittest.mock import patch
+
+import verify
+
+
+class MatrixTests(unittest.TestCase):
+    def test_every_file_exactly_once_including_new_files(self):
+        _, harnesses = verify.inventory()
+        harnesses["future"] = "future.rs"
+        groups = verify.partition(harnesses)
+        self.assertEqual(Counter(f for files in groups.values() for f in files),
+                         Counter(set(harnesses.values())))
+        self.assertIn("future.rs", groups["other"])
+
+    def test_stale_or_duplicate_assignments_fail(self):
+        for files in [("gone.rs",), ("one.rs", "one.rs")]:
+            with patch.object(verify, "GROUPS", {"test": files}):
+                with self.assertRaises(KeyError):
+                    verify.partition({"one": "one.rs"})
+
+    def test_shard_requires_the_exact_harnesses(self):
+        expected = {"a": "one.rs", "b": "two.rs"}
+        with patch.object(verify, "verify", side_effect=[["a"], ["b"]]):
+            self.assertEqual(verify.run_files(expected, 1), expected)
+        for results in [([], ["b"]), (["a"], ["a"]), (["b"], ["a"]),
+                        (["a"], ["b", "extra"])]:
+            with patch.object(verify, "verify", side_effect=results):
+                with self.assertRaises(ValueError):
+                    verify.run_files(expected, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
