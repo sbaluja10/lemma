@@ -4,7 +4,20 @@ Lemma is a blocking recursive DNS resolver library in Rust. It follows
 delegations from root hints, validates upstream responses, follows CNAMEs
 and [DNAME redirects](specs/dname.md), and caches answers across callers.
 
+**1.0.0** is an unpublished library candidate. See the
+[release checklist and support policy](RELEASE.md) and the
+[paired measurements](benchmarks/v1.md).
+
 ## Resolve a name
+
+From a neighbouring Rust project, add this local dependency to `Cargo.toml`.
+
+```toml
+[dependencies]
+lemma = { path = "../lemma", version = "1" }
+```
+
+To try the example from the Lemma checkout, run
 
 ```sh
 cargo run --release --example resolve -- example.org A
@@ -156,6 +169,7 @@ includes three deliberate faults and runs separately from Kani CI.
 GitHub Actions distributes the proof files across ten runners on full runs.
 The state machine, SOA writer, referral and transport suites each run alone
 on their runner to limit peak memory. Local runs use one worker.
+A separate Linux job runs the library and loopback checks.
 The **Kani proofs** check requires a complete successful run. Missing,
 repeated or unexpected harnesses fail the check. A successful GitHub job
 summarizes how many requirements have direct, partial or no linked evidence.

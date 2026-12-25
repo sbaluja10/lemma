@@ -1,6 +1,8 @@
 //! Isolated multi-server hierarchy. All network traffic goes to loopback.
 #[path = "support/readers.rs"]
 mod readers;
+#[path = "support/release.rs"]
+mod release;
 
 use hickory_proto::{
     op::Query,
@@ -162,7 +164,8 @@ fn main() {
     runtime.block_on(run());
 }
 async fn run() {
-    let depth = if std::env::var_os("LEMMA_DEEP").is_some() {
+    let release_check = std::env::args_os().any(|arg| arg == "--release-check");
+    let depth = if !release_check && std::env::var_os("LEMMA_DEEP").is_some() {
         3
     } else {
         1
@@ -188,6 +191,9 @@ async fn run() {
         options.minimise_qname = minimise_qname;
         Resolver::new(options, route.clone())
     };
+    if release_check {
+        return release::run(|| new_lemma(false), snapshot);
+    }
     let new_hickory = || {
         let mut options = RecursorOptions::default();
         options.allow_server.push("192.0.2.0/24".parse().unwrap());

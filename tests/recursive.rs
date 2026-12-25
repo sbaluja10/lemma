@@ -15,6 +15,20 @@ const ROOT: [u8; 4] = [192, 0, 2, 1];
 const PARENT: [u8; 4] = [192, 0, 2, 2];
 const CHILD: [u8; 4] = [192, 0, 2, 3];
 const OTHER: [u8; 4] = [192, 0, 2, 4];
+
+#[test]
+fn v1_resolver_is_shareable_and_keeps_the_documented_defaults() {
+    fn shareable<T: Send + Sync>() {}
+    shareable::<Resolver>();
+    let c = Config::default();
+    assert_eq!((c.max_work, c.max_queries, c.max_retries), (256, 64, 2));
+    assert_eq!(c.timeout, Duration::from_secs(8));
+    assert_eq!(c.attempt_timeout, Duration::from_millis(900));
+    assert_eq!(c.port, 53);
+    assert_eq!(c.cache_capacity, 1024);
+    assert!(!c.allow_private && !c.forward_private_zones && !c.minimise_qname);
+}
+
 type History = Arc<Mutex<Vec<(IpAddr, Name, u16)>>>;
 struct Network<F> {
     history: History,
