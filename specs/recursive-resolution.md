@@ -124,9 +124,10 @@ Running a public recursive service requires additional protections.
 
 - RES-05 — `first_attempt_limit` checks the cap given candidate availability.
   `first_attempt_backoff` tests activation, duplicate addresses and limits.
-  `shared_dependency_budget` checks three parent, child and resumed parent
-  reservations against a single query ledger. It excludes driver wiring
-  and I/O. `glueless_dependency_spends_the_parent_budget` tests the actual
+  `shared_dependency_budget` and `exhausted_dependency_budget` check parent,
+  child and resumed parent reservations on one ledger at budgets 0–3
+  and 65535. The Rust test `every_dependency_budget` exercises all 16-bit
+  budgets for these keys. Both exclude driver wiring and I/O. `glueless_dependency_spends_the_parent_budget` tests the actual
   exchange history for budgets one through three.
 - RES-05 — [Dispatch](../proofs/limits_query.rs) checks an arbitrary
   16-bit query budget and representable attempt and remaining durations.

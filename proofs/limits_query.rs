@@ -213,24 +213,42 @@ fn dispatch_budget_and_window() {
 }
 
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(5)]
 fn shared_dependency_budget() {
-    let initial: u16 = kani::any();
+    check_reservations(3);
+    check_reservations(u16::MAX);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn exhausted_dependency_budget() {
+    check_reservations(0);
+    check_reservations(1);
+    check_reservations(2);
+}
+
+fn check_reservations(initial: u16) {
     let mut ledger = QueryLedger::new(initial, RetryTable::new(0).unwrap());
-    // Parent, dependent address query, resumed parent at a new endpoint.
-    // A failed send cannot refund an issued reservation.
-    for (i, (ty, host)) in [(28, 1), (1, 1), (28, 2)].iter().copied().enumerate() {
-        let result = ledger.reserve(RetryKey {
+    // Spell out the three fixed keys so the solver need not unwind an
+    // iterator around the production retry-table traversal.
+    let mut reserve = |ty, host| {
+        ledger.reserve(RetryKey {
             name: &Name::ROOT,
             qtype: ty,
             ip: [192, 0, 2, host].into(),
             protocol: Protocol::Udp,
-        });
-        if i < usize::from(initial) {
-            assert!(result.is_ok());
+        })
+    };
+
+    let expected = |cost| {
+        if initial >= cost {
+            Ok(())
         } else {
-            assert_eq!(result, Err(Denied::Queries));
+            Err(Denied::Queries)
         }
-    }
+    };
+    assert_eq!(reserve(28, 1), expected(1));
+    assert_eq!(reserve(1, 1), expected(2));
+    assert_eq!(reserve(28, 2), expected(3));
     assert_eq!(ledger.remaining_queries(), initial.saturating_sub(3));
 }

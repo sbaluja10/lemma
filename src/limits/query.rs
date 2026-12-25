@@ -95,3 +95,25 @@ impl<C: Clock> Permit<'_, C> {
         )?)
     }
 }
+
+#[test]
+fn every_dependency_budget() {
+    for initial in 0..=u16::MAX {
+        let mut ledger = QueryLedger::new(initial, RetryTable::new(0).unwrap());
+        for (cost, qtype, host) in [(1, 28, 1), (2, 1, 1), (3, 28, 2)] {
+            let result = ledger.reserve(RetryKey {
+                name: &Name::ROOT,
+                qtype,
+                ip: [192, 0, 2, host].into(),
+                protocol: Protocol::Udp,
+            });
+            let expected = if initial >= cost {
+                Ok(())
+            } else {
+                Err(Denied::Queries)
+            };
+            assert_eq!(result, expected);
+            assert_eq!(ledger.remaining_queries(), initial.saturating_sub(cost));
+        }
+    }
+}
