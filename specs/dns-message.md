@@ -96,6 +96,16 @@ against explicit layouts independently of the reader. These bounds leave
 arbitrary pointer chains, larger section combinations and unrestricted
 message round trips open.
 
+### Checked name fixtures
+
+The owner, suffix, MX, SOA and SRV writer proofs and the name retention
+proofs build names with the production constructors. Before substituting
+a shorter backing array, [the Kani helper](../src/message.rs) checks the
+borrowed packet's start offset, length and every octet, including case.
+The supported fixtures are the root, one label of one or two octets, or
+two one-octet labels. Each proof retains its original choice of layout.
+This check makes no assumption about arbitrary packets or pointer chains.
+
 ### Mail exchange, start of authority and suffix selection
 
 The [record reader](../proofs/rdata.rs) and [record writer](../proofs/rdata_writer.rs)
@@ -105,11 +115,9 @@ has one arbitrary one-octet label. The reader varies all 65,536 RDLENGTH
 values and the byte after the record. Success requires the exact encoded
 length and leaves the cursor immediately before that byte.
 
-The MX and SOA writer proofs build each name with the production constructors.
-Before passing it to the writer, they assert that the borrowed packet starts
-at offset zero and matches the complete one- or three-byte fixture, including
-case. Only the backing storage changes. The writer still compresses the names,
-sets RDLENGTH and writes all fields into the same 49-byte output buffer.
+The MX and SOA writer proofs use [checked name fixtures](#checked-name-fixtures)
+of one or three bytes. The writer compresses the names, sets RDLENGTH and
+writes all fields into the same 49-byte output buffer.
 
 - **MX** — `compressed_mx` and `mx_wire_order` check every 16-bit preference
   in network order followed by an exchange pointer to the owner. The

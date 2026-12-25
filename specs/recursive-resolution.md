@@ -316,8 +316,8 @@ The [answer harnesses](../proofs/answer.rs) check the conversion used in
 RES-03 for all IPv4 and IPv6 octets, raw TXT and opaque payloads up to eight
 bytes, and arbitrary MX preferences and SOA numeric fields. NS, CNAME, PTR
 and MX names have one two-byte label. Each SOA name has one one-byte label.
-These checks start with constructed RDATA. Packet validation, decompression,
-choice of records and cache lifetimes are separate concerns.
+These checks start with constructed RDATA and
+[byte-checked name fixtures](dns-message.md#checked-name-fixtures).
 
 The loopback test in [recursive.rs](../tests/recursive.rs) follows a root
 referral, retries a truncated UDP answer over TCP and checks that a second
