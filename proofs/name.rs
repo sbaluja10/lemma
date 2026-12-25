@@ -110,3 +110,22 @@ fn compresses_an_entire_name() {
     assert_eq!(packet[15], 192);
     assert_eq!(packet[16], 12);
 }
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn nested_pointers_terminate() {
+    let target: u16 = kani::any();
+    kani::assume(target < 0x4000);
+    let [hi, lo] = (0xc000 | target).to_be_bytes();
+    let mut packet = [0; 20];
+    // Follow 18 -> 16 -> 14. At 13 the second pointer byte would overlap 14.
+    packet[12..].copy_from_slice(&[0, 0xc0, hi, lo, 0xc0, 14, 0xc0, 16]);
+    let result = parse_name(&packet, 18);
+    if target == 12 {
+        let (name, used) = result.unwrap();
+        assert_eq!(name.as_wire(), &[0]);
+        assert_eq!(used, 2);
+    } else {
+        assert!(matches!(result, Err(NameError::InvalidPointer)));
+    }
+}
