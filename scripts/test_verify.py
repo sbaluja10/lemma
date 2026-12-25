@@ -8,6 +8,17 @@ import verify
 
 
 class MatrixTests(unittest.TestCase):
+    def test_heavy_suites_do_not_queue_behind_each_other(self):
+        _, harnesses = verify.inventory()
+        groups = verify.partition(harnesses)
+        # Spread memory-heavy files across runners. Leave the fallback
+        # shard free of those suites as new files arrive.
+        owner = {f: group for group, files in groups.items() for f in files}
+        heavy = {owner[f] for f in verify.SERIAL}
+        self.assertEqual(len(heavy), len(verify.SERIAL))
+        self.assertNotIn("other", heavy)
+        self.assertNotIn(owner["header.rs"], heavy | {"other"})
+
     def test_every_file_exactly_once_including_new_files(self):
         _, harnesses = verify.inventory()
         harnesses["future"] = "future.rs"
