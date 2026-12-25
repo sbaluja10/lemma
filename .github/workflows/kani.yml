@@ -40,6 +40,7 @@ jobs:
       - name: Test proof selection and standalone tools
         run: |
           bash .github/test_kani_paths.sh
+          bash .github/test_install_kani.sh
           bash .github/test_claims.sh
           python3 benchmarks/test_boat_dns.py
           python3 benchmarks/vm-fault-lab/test_blind.py
@@ -57,16 +58,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Install Kani with the runner's stable Rust
+      - name: Install the pinned Kani release
         env:
           KANI_VERSION: '0.69.0'
-        run: |
-          # Only the installer uses stable. Kani sets up its own compiler.
-          cargo +stable install --locked kani-verifier --version "=$KANI_VERSION"
-          cargo-kani setup
-          version=$(kani --version)
-          echo "$version"
-          [[ "$version" == "Kani Rust Verifier $KANI_VERSION "* ]]
+          KANI_SHA256: '1e1085ea784c153027bc0160b37fc530efbebad31751158f2a8063684de23e35'
+        run: bash .github/install_kani.sh
       - name: Run proof group
         env:
           PROOF_GROUP: ${{ matrix.group }}

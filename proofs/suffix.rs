@@ -18,7 +18,10 @@ mod output {
             first_end: 17,
         };
         let name = crate::Name::from_labels([[c].as_slice(), [d].as_slice()]).unwrap();
-        writer.name((&name).into()).unwrap();
+        let wire = [1, c, 1, d, 0];
+        writer
+            .name(NameRef::from(&name).with_checked_wire(&wire))
+            .unwrap();
         let end = writer.pos;
         if a == c && b == d {
             assert_eq!(end, 19);
