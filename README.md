@@ -173,6 +173,7 @@ To run individual proofs, use the following commands.
 - `kani proofs/message.rs` checks [message properties and bounds](specs/dns-message.md#verification-evidence).
 - `kani proofs/resolution.rs` checks TTLs, response decisions and selected zone boundaries.
 - The four [limits harness files](specs/evidence.md#resolution-limits) cover work, queries, retry accounting and time.
+- `kani proofs/shared_work.rs` checks [query accounting across dependencies](specs/resolution-limits.md#shared-query-accounting).
 - `kani proofs/iteration.rs` checks dependency limits, cycle detection, fallback, error lifetimes and cache scope.
 - `kani proofs/machine.rs` checks [bounded resolver transitions](specs/recursive-resolution.md#resolver-state-machine), including parent fallback and dependency restoration.
 - `kani proofs/routes.rs` checks candidate order and DS parent selection.
