@@ -1,0 +1,36 @@
+name: Issue claims
+on:
+  issues:
+    types: [opened, reopened]
+  issue_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  issues: write
+
+jobs:
+  reconcile:
+    if: github.event.issue.pull_request == null
+    concurrency: claim-${{ github.event.issue.number }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reconcile current comments without checking out contributor code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+        shell: bash
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/issues/$ISSUE"
+          matches=$(gh api --paginate "$endpoint/comments?per_page=100" \
+            --jq '.[] | select(.body | test("^\\s*claimed\\s*$"; "i")) | .id')
+          wanted=unclaimed
+          stale=claimed
+          if [[ -n "$matches" ]]; then
+            wanted=claimed
+            stale=unclaimed
+          fi
+          labels=$(gh api "$endpoint/labels" --paginate --jq '.[].name')
+          gh api -X POST "$endpoint/labels" -f "labels[]=$wanted" --silent
+          if grep -Fxq "$stale" <<< "$labels"; then
+            gh api -X DELETE "$endpoint/labels/$stale" --silent
+          fi
